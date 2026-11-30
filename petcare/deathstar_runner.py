@@ -37,6 +37,25 @@ import os
 import sys
 import time
 import traceback
+import re
+
+# This script runs under DEATHSTAR's own Python and cannot import petcare, so the redaction of
+# petcare/redact.py is repeated here: an archive login error quotes its URL, and that URL can carry
+# the user name and password.
+_URL_QUERY = re.compile(r"((?:https?|ftp)://[^\s\"'<>?#]+|/[A-Za-z0-9_./%-]+)\?[^\s\"'<>)\]]+")
+_ASSIGN = re.compile(r"(?i)(\b[A-Za-z0-9_]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|josso|username)[A-Za-z0-9_]*"
+                     r"\s*[=:]\s*)([^\s&,;\"')\]}]+)")
+
+
+def _redact(obj):
+    if isinstance(obj, str):
+        return _ASSIGN.sub(lambda m: m.group(1) + "<redacted>", _URL_QUERY.sub(lambda m: m.group(1) + "?<redacted>", obj))
+    if isinstance(obj, dict):
+        return {k: _redact(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_redact(v) for v in obj]
+    return obj
+
 
 #: Re-runs of setup() after a failure that is the archive's, not the data's.
 #: 2026-10-27 audit of 1052 runs: 184 crashed, 68 on an empty ZTF metadata
@@ -214,9 +233,9 @@ def _finish(result, root, tic, spec, before):
     out = spec.get("result_json")
     if out:
         with open(out, "w") as fh:
-            json.dump(result, fh, indent=1, default=str)
+            json.dump(_redact(result), fh, indent=1, default=str)
     else:
-        json.dump(result, sys.stdout, indent=1, default=str)
+        json.dump(_redact(result), sys.stdout, indent=1, default=str)
 
 
 if __name__ == "__main__":

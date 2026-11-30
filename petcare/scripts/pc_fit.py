@@ -43,16 +43,16 @@ from ..result import Result
 from ..stellar import duration_t14, reconcile_density, rho_circ
 
 TEST = "fit"
-VERSION = "0.3.2"
+VERSION = "0.3.6"       # 0.3.6: a GP amplitude > 20x the depth no longer makes the fit INCONCLUSIVE; 0.3.5: 8-20x no longer a FLAG
 
-#: GP amplitude / transit depth thresholds.  On 71 known planets this ratio
-#: had a median of 2.6 where the GP+transit fit recovered the planet and 10.8
-#: where it did not, so it is the available discriminator for "did the GP eat
-#: the transit".  PROVISIONAL: set from that published pair of medians, not yet
-#: from a PetCare calibration run.  See calibration/README.md -- rule 7 says a
-#: test with an uncalibrated threshold is not finished.
-GP_SIGMA_OVER_DEPTH_FLAG = 8.0
-GP_SIGMA_OVER_DEPTH_INCONCLUSIVE = 20.0
+#: GP amplitude / transit depth.  On 71 known planets this ratio had a median of 2.6 where the
+#: GP+transit fit recovered the planet and 10.8 where it did not.
+#: The ratio is reported (``gp_sigma_over_depth``, and in the self-check line) and judged by nothing.
+#: Until 0.3.5 a ratio above 8 was a FLAG, and until 0.3.6 a ratio above 20 made the fit INCONCLUSIVE,
+#: so every later test fell back to the search ephemeris and a candidate with no failed test could end
+#: as "no transit recovered".  Both removed: most young planets have a GP amplitude
+#: far above the depth, and the thresholds were never calibrated.  Whether the GP absorbed the
+#: transit is decided by ``_choose_fit`` (GP depth against the local fit's).
 
 #: The fit-versus-search depth comparison is gone (0.3.2).  It was a FAIL in
 #: 0.3.0 and a FLAG in 0.3.1; the search depth is a box on notch-detrended flux (about half
@@ -81,7 +81,8 @@ def add_arguments(ap):
                    help="GP correlation length floor, in transit durations. "
                         "The bound that stops the GP absorbing the transit.")
     g.add_argument("--starts", type=int, default=4,
-                   help="optimiser restarts")
+                   help="optimiser starts: 6 structured (default, a b grid at the seed duration, "
+                        "grazing) + (N-3) random, then a polish from the best")
     g.add_argument("--no-rotation-kernel", action="store_true",
                    help="use a Matern-3/2 kernel even when Prot is known "
                         "(weaker on spotted stars; see petcare/fitting.py)")
@@ -358,14 +359,49 @@ def run(ctx: cli.Context) -> Result:
                 r.provenance["pass2_collapse_retry"] = True
             break
         t14_fit = getattr(fit, "t14_h", None)
-        if fit_pass == 2 or fit is None or not t14_fit or not np.isfinite(t14_fit) \
-                or (t14_fit / 24.0) / dur_days < REFIT_DURATION_RATIO:
+        longer = bool(t14_fit and np.isfinite(t14_fit)
+                      and (t14_fit / 24.0) / dur_days >= REFIT_DURATION_RATIO)
+        dens_dur = (_density_reseed(fit, rho_star, period, dur_days)
+                    if fit_pass == 1 and not longer else None)
+        if fit_pass == 2 or fit is None or not (longer or dens_dur):
             break
         first_pass = dict(refined=refined, period=period, t0=t0, depth_guess=depth_guess, fit=fit)
-        ctx.notes.append(f"fitted T14 {t14_fit:.2f} h against the {dur_days * 24:.2f} h "
-                         f"seed ({dur_source}); re-ran the variability model and the "
-                         f"fit seeded with the fitted duration")
-        dur_days, dur_source = t14_fit / 24.0, f"pc_fit first pass (seed was {dur_source})"
+        if longer:
+            ctx.notes.append(f"fitted T14 {t14_fit:.2f} h against the {dur_days * 24:.2f} h "
+                             f"seed ({dur_source}); re-ran the variability model and the "
+                             f"fit seeded with the fitted duration")
+            dur_days, dur_source = t14_fit / 24.0, f"pc_fit first pass (seed was {dur_source})"
+        else:
+            first_pass["snapshot"] = dict(
+                refined=refined, period=period, t0=t0, drift=drift, depth_guess=depth_guess,
+                fit_kwargs=fit_kwargs, fit_gp=fit_gp, fit_local=fit_local, fit=fit,
+                variability_choice=variability_choice, gp_prior=gp_prior, f_search=f_search,
+                rot=rot, dur_days=dur_days, dur_source=dur_source, in_any=in_any)
+            dur_days, dur_source = dens_dur, (f"stellar density, b=0.5 (first pass on the "
+                                              f"{dur_source} seed railed a/R*)")
+    # A density re-seed (0.3.4) keeps whichever pass shows the transit more strongly.
+    snap = (first_pass or {}).get("snapshot")
+    if snap is not None and fit_pass == 2:
+        dl1 = snap["fit"].delta_logl if snap["fit"].delta_logl is not None else -np.inf
+        dl2 = (fit.delta_logl if fit is not None and fit.success and fit.delta_logl is not None
+               else -np.inf)
+        if dl2 > dl1:
+            ctx.notes.append(f"first pass railed a/R* at the density bound (T14 "
+                             f"{snap['fit'].t14_h:.2f} h, delta lnL {dl1:.1f}); re-seeded at the "
+                             f"density's T14 {dur_days * 24:.2f} h and kept that fit "
+                             f"(delta lnL {dl2:.1f})")
+        else:
+            ctx.notes.append(f"first pass railed a/R* at the density bound; a re-seed at the "
+                             f"density's T14 {dur_days * 24:.2f} h was weaker (delta lnL "
+                             f"{dl2:.1f} vs {dl1:.1f}), so the first pass was kept")
+            (refined, period, t0, drift, depth_guess, fit_kwargs, fit_gp, fit_local, fit,
+             variability_choice, gp_prior, f_search, rot, dur_days, dur_source, in_any) = (
+                snap[k] for k in ("refined", "period", "t0", "drift", "depth_guess", "fit_kwargs",
+                                  "fit_gp", "fit_local", "fit", "variability_choice", "gp_prior",
+                                  "f_search", "rot", "dur_days", "dur_source", "in_any"))
+            fit_pass = 1
+        r.provenance["density_reseed"] = {"first_delta_logl": dl1, "reseed_delta_logl": dl2,
+                                          "kept": "reseed" if dl2 > dl1 else "first"}
     r.provenance["fit_passes"] = fit_pass
 
     # Second pass, only if the residual is genuinely noisier than the errors
@@ -442,7 +478,7 @@ def run(ctx: cli.Context) -> Result:
     # ---------------------------------------------------------- self-check
     is_local = fit.gp.kind == "local polynomial"
     ratio = fit.gp_sigma_over_depth
-    checks, ok, gp_dominated = [], True, False
+    checks, ok = [], True
     if is_local:
         # A polynomial baseline has no amplitude, so the GP-to-depth
         # diagnostic does not apply.  Its equivalent is whether the baseline
@@ -459,9 +495,7 @@ def run(ctx: cli.Context) -> Result:
         checks.append("GP/depth ratio undefined (depth is zero or negative)")
         ok = False
     else:
-        checks.append(f"GP amplitude / depth = {ratio:.1f}")
-        if ratio > GP_SIGMA_OVER_DEPTH_INCONCLUSIVE:
-            ok, gp_dominated = False, True
+        checks.append(f"GP amplitude / depth = {ratio:.1f}")      # reported, never judged (0.3.6)
     rnf = r.noise.get("red_noise_factor")
     if isinstance(rnf, (int, float)) and np.isfinite(rnf):
         checks.append(f"red noise x{rnf:.1f} white at the transit timescale")
@@ -534,17 +568,7 @@ def run(ctx: cli.Context) -> Result:
     r.metrics["input_depth_ppm"] = in_depth
     r.metrics["depth_over_input"] = depth_ratio
     if not ok:
-        if gp_dominated:
-            r.inconclusive(
-                f"GP amplitude is {ratio:.0f}x the depth: the fit cannot be "
-                f"separated from stellar variability (P={fit.period:.5f} d, "
-                f"depth={fit.depth_ppm:.0f} ppm as fitted)")
-        else:
-            r.inconclusive("self-check failed: " + r.self_check["detail"])
-    elif not is_local and np.isfinite(ratio) and ratio > GP_SIGMA_OVER_DEPTH_FLAG:
-        r.flag(f"fit converged (P={fit.period:.6f} d, depth={fit.depth_ppm:.0f} ppm, "
-               f"T14={fit.t14_h:.2f} h) but the GP amplitude is {ratio:.0f}x the "
-               f"depth; check the GP panel before trusting the depth")
+        r.inconclusive("self-check failed: " + r.self_check["detail"])
     elif "a_rs" in (fit.detail.get("railed") or []):
         # kept as a measurement, but say so plainly: the fitted duration wants
         # an a/R* the catalogue density does not allow.  pc_duration is the
@@ -591,6 +615,31 @@ def run(ctx: cli.Context) -> Result:
 COLLAPSE_FRACTION = 0.1
 #: ...and the re-fit is kept only if its depth is within this factor above the first pass's.
 RETRY_MAX_RATIO = 5.0
+
+
+def _density_reseed(fit, rho_star, period, dur_days):
+    """The density-implied T14 (b = 0.5) to re-seed with, or None.
+
+    0.3.4: a first pass whose a/R* sits on the *upper* density
+    bound found a transit shorter than this star allows, usually because the
+    search's duration seed was short and the GP, masked only around that short
+    window, ate the wings of the real transit.  The structured starts made that
+    corner easier to find: on one candidate we had judged planet-like by eye (P 2.755 d), the
+    first pass settled at T14 1.08 h, delta lnL 3.5, where the seed-independent
+    answer is 3.85 h, delta lnL 58 at the catalogue density.
+    """
+    if not rho_star or fit is None or not fit.success:
+        return None
+    if "a_rs" not in (fit.detail.get("railed") or []):
+        return None
+    lo, hi = fit.detail.get("a_rs_bounds") or (None, None)
+    if hi is None or fit.a_rs < hi * (1 - 1e-3):
+        return None
+    from ..stellar import a_over_rs
+    t_d = duration_t14(period, a_over_rs(period, rho_star), fit.rp_rs or 0.05, b=0.5)
+    if not np.isfinite(t_d) or t_d < REFIT_DURATION_RATIO * dur_days:
+        return None
+    return float(t_d)
 
 
 def _collapsed(fit, first) -> bool:

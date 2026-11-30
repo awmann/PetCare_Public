@@ -235,3 +235,79 @@ def annotate_status(fig, result) -> None:
                                    max_lines=3, placeholder=" ..."))
     fig.suptitle(f"{result.target.name}  |  {result.test}\n{body}",
                  fontsize=9, color=colour)
+
+
+# --------------------------------------------------------------------------
+# fallback for tests that stop before their own plot
+
+#: Light-curve tests whose INCONCLUSIVE (or early-exit) result still gets a plot of the data
+#: it was handed: when a test is inconclusive, a vetter still needs the plot.  Tests without a light-curve view (stellar, exofop, astrometry, companion,
+#: duration, archival, crossmatch, followup, centroid, pixels) keep their own logic.
+FALLBACK_TESTS = {"fit", "interp", "jointgp", "odd_even", "phasecurve", "depths", "shapetime",
+                  "secondary", "uniqueness", "rotation", "shape", "flares", "instrument",
+                  "transitlike"}
+
+
+def fallback_plot(ctx, result):
+    """If ``result`` has no plot, draw what the test was given and attach it.
+
+    Four panels: the light curve with the variability model, the full-orbit fold with the
+    variability kept and removed (phase 0.5 and the transit window marked, so a secondary
+    or a phase curve shows), and the transit window itself.  The verdict and reason are
+    stamped on top as on every other plot.  Never raises: a failure leaves the result as
+    it was.
+    """
+    try:
+        if not ctx.make_plots or result.test not in FALLBACK_TESTS:
+            return None
+        own = ctx.plot_path(result.test)
+        if str(own) in result.plots:     # the test drew its own (others, e.g. lightcurve_sectors, don't count)
+            return None
+        from . import prep as _prep
+        p = _prep.prepare(ctx, bin_seconds=600.0)
+        t = np.asarray(p.t, float); P = float(p.period); dur = float(p.duration_days)
+        t0 = float(ctx.candidate.t0_btjd)
+        fr = ((t - t0) / P + 0.25) % 1.0 - 0.25          # transit at 0, secondary at 0.5
+        intr = np.abs(fr * P) < 0.5 * dur
+        fig, ax = figure(4, 1, figsize=(10, 13))
+        a = ax[0]
+        a.plot(t, (np.asarray(p.f) - 1) * 1e6, ".", ms=1.5, color=C_DATA, alpha=0.4, rasterized=True,
+               label="data")
+        if getattr(p, "trend", None) is not None:
+            a.plot(t, np.asarray(p.trend) * 1e6, "-", lw=0.8, color=C_GP, label="variability model")   # additive, zero-mean
+        a.plot(t[intr], (np.asarray(p.f)[intr] - 1) * 1e6, ".", ms=2, color=C_MODEL, label="in transit")
+        a.set_xlabel("BTJD"); a.set_ylabel("flux - 1 [ppm]"); a.legend(loc="best", fontsize=8)
+        a.set_title("light curve the test was given")
+        for a, y, lab in ((ax[1], p.f, "variability kept"), (ax[2], p.f_detrended, "variability removed")):
+            yy = (np.asarray(y, float) - 1) * 1e6
+            a.plot(fr, yy, ".", ms=1.5, color=C_DATA, alpha=0.3, rasterized=True)
+            xb, yb, eb, _ = bin_series(fr, yy, max(min(dur / P / 4, 0.01), 0.002), min_points=3)
+            if xb.size:
+                a.errorbar(xb, yb, yerr=eb, fmt="o", ms=3, color=C_BINNED, ecolor=C_BINNED,
+                           elinewidth=0.8, capsize=0, zorder=3)
+            for c in (0.0, 0.5):
+                a.axvspan(c - 0.5 * dur / P, c + 0.5 * dur / P, color=C_MODEL if c == 0 else C_ALT,
+                          alpha=0.12, lw=0)
+            a.axhline(0, color="k", lw=0.5, alpha=0.4)
+            lo, hi = np.nanpercentile(yy, [0.5, 99.5]) if np.isfinite(yy).any() else (-1, 1)
+            pad = 0.15 * (hi - lo) if hi > lo else 1.0
+            a.set_ylim(lo - pad, hi + pad); a.set_xlim(-0.25, 0.75)
+            a.set_xlabel("orbital phase (transit at 0, shaded; phase 0.5 shaded purple)")
+            a.set_ylabel("flux - 1 [ppm]")
+            a.set_title(f"full orbit, {lab}")
+        ph = fr * P
+        win = np.abs(ph) < 3 * dur
+        plot_fold(ax[3], ph[win], np.asarray(p.f_detrended)[win], duration_days=dur,
+                  title="transit window, variability removed")
+        annotate_status(fig, result)
+        fig.text(0.01, 0.002, "fallback plot: the test stopped before drawing its own; "
+                 "this is the data it was handed", fontsize=7, color="#666666")
+        path = save(fig, ctx.plot_path(result.test))
+        result.add_plot(path)
+        return path
+    except Exception as exc:  # noqa: BLE001
+        try:
+            result.provenance.setdefault("notes", []).append(f"fallback plot failed: {exc!r}")
+        except Exception:  # noqa: BLE001
+            pass
+        return None

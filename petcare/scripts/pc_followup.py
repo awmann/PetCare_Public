@@ -28,6 +28,7 @@ reported that way.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections import defaultdict
@@ -39,7 +40,7 @@ from ..plotting import C_ALT, C_BAD, C_OK, annotate_status, figure, save
 from ..result import Result
 
 TEST = "followup"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 #: A companion needing more than this fraction eclipsed is impossible.
 IMPOSSIBLE_DEPTH = 1.0
@@ -172,16 +173,21 @@ def run(ctx: cli.Context) -> Result:
 
     # ---- resolved companions: pc_neighbours' question, closer in ----------
     depth = ctx.candidate.depth_ppm
+    dedil, gaia_seps = _dilution_context(ctx)
     companions = []
     for c in comps:
         sep = _f(c.get("sep"))
         dmag = _f(c.get("dmag"))
-        req = (followup.required_depth_on_companion(depth, dmag)
+        corrected = _in_dilution_correction(sep, gaia_seps) if dedil else False
+        req = (followup.required_depth_on_companion(depth, dmag, in_dilution_correction=corrected)
                if depth and dmag is not None else None)
         companions.append({
             "separation_arcsec": sep, "position_angle_deg": _f(c.get("pa")),
             "delta_mag": dmag, "filter": c.get("filt"),
             "required_eclipse_depth": req,
+            "depth_convention": ("companion already removed by the light curve's dilution "
+                                 "correction: depth / flux ratio" if corrected else
+                                 "blend of target and companion: depth x (1 + 1 / flux ratio)"),
             "viable": bool(req is not None and req <= NEAR_TOTAL_DEPTH),
             "needs_near_total_eclipse": bool(
                 req is not None and NEAR_TOTAL_DEPTH < req <= IMPOSSIBLE_DEPTH),
@@ -263,6 +269,42 @@ def run(ctx: cli.Context) -> Result:
 
 
 # --------------------------------------------------------------------------
+#: An imaged companion is the same star as a Gaia neighbour (and so already in the
+#: light curve's dilution correction) when their separations agree this well.
+GAIA_MATCH_ARCSEC, GAIA_MATCH_FRAC = 0.5, 0.2
+
+
+def _dilution_context(ctx):
+    """(is the light-curve depth already de-diluted?, separations of the Gaia neighbours).
+
+    0.1.3: the required eclipse depth on a companion depends on whether the
+    extraction already removed that companion's light.  pc_neighbours' record
+    lists the Gaia stars the correction knows about; the light curve says
+    whether a correction was applied.  Without either, the old (blend)
+    convention stands.
+    """
+    try:
+        lc = ctx.lc
+        dil, _ = lc.dilution()
+        dedil = bool(dil and 0 < dil < 1 and "sap" not in str(lc.flux_column).lower())
+    except Exception:  # noqa: BLE001 - no light curve, nothing was corrected
+        return False, []
+    path = ctx.out / ctx.target.slug / (
+        f"neighbours_c{ctx.candidate.index}.json" if ctx.candidate.index else "neighbours.json")
+    try:
+        nb = (json.loads(path.read_text()).get("metrics") or {}).get("neighbours") or []
+    except (OSError, ValueError):
+        return dedil, []
+    return dedil, [float(n["sep_arcsec"]) for n in nb if n.get("sep_arcsec") is not None]
+
+
+def _in_dilution_correction(sep, gaia_seps) -> bool:
+    if sep is None:
+        return False
+    tol = max(GAIA_MATCH_ARCSEC, GAIA_MATCH_FRAC * sep)
+    return any(abs(sep - g) <= tol for g in gaia_seps)
+
+
 def _verdict(r, ctx, imaging, spect, ts_rows, companions, viable,
              adverse, supportive, lco, have_anything, dispositions=()) -> Result:
     inventory = (f"{len(imaging)} imaging, {len(spect)} spectroscopy and "

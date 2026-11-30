@@ -36,6 +36,15 @@ from .stellar import a_over_rs, duration_t14, rho_circ
 # transit model
 
 
+#: Upper bound on the impact parameter: grazing geometry is allowed, up to
+#: b = 1 + Rp/R* with Rp/R* at its own 0.6 bound.  Inside the fit, b >= 1 + Rp/R* (no eclipse
+#: at all) is rejected, so the wall the optimiser meets is the physical one.  A b of 1.0 (the old
+#: GP-fit bound; the local fit stopped at 0.98) cannot describe a grazing binary, so the fit
+#: railed, failed its self-check, and pc_secondary could not refute on its ephemeris
+#: (one such binary had a 1.6% secondary at phase 0.5, at 45 sigma).
+B_MAX = 1.6
+
+
 def transit_model(t, t0, period, rp_rs, a_rs, b, u=(0.42, 0.22),
                   exp_time_days=None, supersample=7):
     """Batman quadratic-limb-darkened transit, normalised to 1 out of transit.
@@ -752,6 +761,107 @@ def _unpack(theta, period0, t0_0):
             np.asarray(theta[N_TRANSIT_PARAMS:], float))
 
 
+# --------------------------------------------------------------------------
+# optimiser starts (pc_fit 0.3.4)
+#
+# With four starts, three of them random, the answer depended on the path
+# L-BFGS-B happened to take: widening only the b bound (0.3.2 -> 0.3.3) moved
+# 9 of 39 fits we had judged by eye between PASS, FLAG and INCONCLUSIVE although only 3
+# of them ended at b > 1.  The starts are now a structured set -- a grid in b,
+# each with the a/R* that reproduces the seed duration at that b, plus a
+# grazing start -- so every fit begins from every geometry, whatever the
+# bounds; the best is then polished from where it landed.
+
+#: Impact parameters of the structured starts.
+START_B = (0.1, 0.45, 0.75, 0.92)
+#: The grazing start: b, and the factor on the starting Rp/R* (a grazing
+#: transit's depth is well below (Rp/R*)^2).
+GRAZE_START_B, GRAZE_RP_FACTOR = 1.0, 1.8
+#: When t0 or the period finishes on its bound, the bound is widened by this
+#: factor and the fit continued from there, once, up to the caps below.
+WIDEN_FACTOR = 3.0
+T0_HALF_CAP_DURATIONS = 1.0
+P_HALF_CAP_FRACTION = 0.02
+
+
+def _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_random, rng):
+    """Seeds for [t0 offset, period offset, log Rp/R*, log a/R*, b]."""
+    s_ = np.sin(np.pi * min(dur_days / period, 0.49))
+    out = [np.array([0.0, 0.0, np.log(rp0), np.log(a0), 0.3])]
+    for b in START_B:
+        a = np.sqrt(max((1 + rp0) ** 2 - b ** 2, 1e-4)) / s_ if s_ > 0 else a0
+        out.append(np.array([0.0, 0.0, np.log(rp0), np.log(np.clip(a, a_lo, a_hi)), b]))
+    rp_g = min(rp0 * GRAZE_RP_FACTOR, 0.55)
+    a_g = np.sqrt(max((1 + rp_g) ** 2 - GRAZE_START_B ** 2, 1e-4)) / s_ if s_ > 0 else a0
+    out.append(np.array([0.0, 0.0, np.log(rp_g), np.log(np.clip(a_g, a_lo, a_hi)),
+                         GRAZE_START_B]))
+    for _ in range(max(n_random, 0)):
+        out.append(np.array([
+            rng.uniform(-0.3, 0.3) * dur_days, 0.0,
+            np.log(rp0 * rng.uniform(0.6, 1.6)),
+            np.log(np.clip(a0 * rng.uniform(0.6, 1.5), a_lo, a_hi)),
+            rng.uniform(0.0, 0.85)]))
+    return out
+
+
+def _multistart(fun, starts, bounds, bad, maxiter=600, maxfun=4000):
+    """L-BFGS-B from every start, then once more from the best.  Returns the
+    best result (or None) and the number of optimisations run."""
+    def clip(th):
+        return np.array([np.clip(v, lo, hi) for v, (lo, hi) in zip(th, bounds)])
+
+    best, n = None, 0
+    for theta0 in starts:
+        n += 1
+        try:
+            res = minimize(fun, clip(theta0), method="L-BFGS-B", bounds=bounds,
+                           options=dict(maxiter=maxiter, maxfun=maxfun))
+        except Exception:  # noqa: BLE001
+            continue
+        if np.isfinite(res.fun) and res.fun < bad and (best is None or res.fun < best.fun):
+            best = res
+    if best is not None:
+        n += 1
+        try:
+            res = minimize(fun, clip(best.x), method="L-BFGS-B", bounds=bounds,
+                           options=dict(maxiter=maxiter, maxfun=maxfun))
+            if np.isfinite(res.fun) and res.fun < best.fun:
+                best = res
+        except Exception:  # noqa: BLE001
+            pass
+    return best, n
+
+
+def _widen_if_railed(fun, best, bounds, dur_days, period, bad, tol=1e-3):
+    """t0 or the period on its bound means the ephemeris wanted more room:
+    widen that bound and continue from the best point.  Returns
+    (best, bounds, note or None)."""
+    widened = []
+    nb = list(bounds)
+    caps = (T0_HALF_CAP_DURATIONS * dur_days, P_HALF_CAP_FRACTION * period)
+    for i, name in ((0, "t0"), (1, "period")):
+        lo, hi = bounds[i]
+        span = hi - lo
+        if span <= 0:
+            continue
+        v = best.x[i]
+        if v - lo < tol * span or hi - v < tol * span:
+            half = min(WIDEN_FACTOR * 0.5 * span, caps[i])
+            if half > 0.5 * span * 1.0001:
+                nb[i] = (-half, half)
+                widened.append(f"{name} +/-{0.5 * span:.3g} -> +/-{half:.3g} d")
+    if not widened:
+        return best, bounds, None
+    try:
+        res = minimize(fun, best.x, method="L-BFGS-B", bounds=nb,
+                       options=dict(maxiter=600, maxfun=4000))
+    except Exception:  # noqa: BLE001
+        return best, bounds, None
+    if np.isfinite(res.fun) and res.fun < bad and res.fun <= best.fun:
+        return res, nb, "railed ephemeris bound widened: " + "; ".join(widened)
+    return best, bounds, None
+
+
 def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
               exp_time_days=None, rho_star=None, gp_prior: GPSpec | None = None,
               min_rho_durations: float = 3.0, n_starts: int = 4,
@@ -874,7 +984,7 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
 
     def nll(theta):
         t0_i, per_i, rp_i, a_i, b_i, gp_i = _unpack(theta, period, t0)
-        if per_i <= 0 or a_i <= 1.0:
+        if per_i <= 0 or a_i <= 1.0 or b_i >= 1.0 + rp_i:
             return 1e10
         try:
             model = transit_model(t, t0_i, per_i, rp_i, a_i, b_i, u=u,
@@ -886,30 +996,19 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
 
     bounds = [(-t0_half, t0_half), (-p_half, p_half),
               (np.log(0.002), np.log(0.6)), (np.log(a_lo), np.log(a_hi)),
-              (0.0, 1.0)] + gp_bounds
+              (0.0, B_MAX)] + gp_bounds
 
     rng = np.random.default_rng(20260921)
-    starts = [np.concatenate([[0.0, 0.0, np.log(rp0), np.log(a0), 0.3], gp_x0])]
-    for _ in range(max(n_starts - 1, 0)):
-        starts.append(np.concatenate([[
-            rng.uniform(-0.3, 0.3) * dur_days, 0.0,
-            np.log(rp0 * rng.uniform(0.6, 1.6)),
-            np.log(np.clip(a0 * rng.uniform(0.6, 1.5), a_lo, a_hi)),
-            rng.uniform(0.0, 0.85)], gp_x0 * rng.uniform(0.97, 1.03, gp_x0.size)]))
+    tr = _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_starts - 3, rng)
+    starts = [np.concatenate([s, gp_x0 if k <= 5 else
+                              gp_x0 * rng.uniform(0.97, 1.03, gp_x0.size)])
+              for k, s in enumerate(tr)]
 
-    best = None
-    for theta0 in starts:
-        theta0 = np.array([np.clip(v, lo, hi) for v, (lo, hi) in zip(theta0, bounds)])
-        try:
-            res = minimize(nll, theta0, method="L-BFGS-B", bounds=bounds,
-                           options=dict(maxiter=600, maxfun=4000))
-        except Exception:  # noqa: BLE001
-            continue
-        if np.isfinite(res.fun) and res.fun < 1e9 and (best is None or res.fun < best.fun):
-            best = res
+    best, n_opt = _multistart(nll, starts, bounds, 1e9)
     if best is None:
         out.reason = "every optimisation start failed"
         return out
+    best, bounds, widen_note = _widen_if_railed(nll, best, bounds, dur_days, period, 1e9)
 
     t0_f, per_f, rp_f, a_f, b_f, gp_f = _unpack(best.x, period, t0)
     fitted = (spec if is_segmented(spec) else
@@ -958,12 +1057,14 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         "gp_prior": spec.to_dict(gp_x0),
         "gp_fitted": fitted.to_dict(),
         "gp_bounds_log": [list(map(float, bb)) for bb in gp_bounds],
-        "period_halfwidth": float(p_half),
+        "period_halfwidth": float(0.5 * (bounds[1][1] - bounds[1][0])),
         "a_rs_bounds": [float(a_lo), float(a_hi)],
         "a_rs_bound_source": a_bound_source,
         "start_depth_ppm": float(depth0 * 1e6),
         "n_in_transit": int(intr.sum()),
         "n_local_baseline": int(oot.sum()),
+        "n_optimisations": int(n_opt),
+        "ephemeris_bounds_widened": widen_note,
         "converged": bool(best.success),
         "railed": _railed(best.x, bounds, spec),
     }
@@ -978,12 +1079,17 @@ def _railed(x, bounds, spec: GPSpec, tol=1e-3) -> list:
     """Which parameters sat on a bound -- a fit at a wall is not a measurement.
 
     Parameters held fixed (zero-width bounds) are not railed; they were never
-    free to move.
+    free to move.  b = 0 is not railed either: its lower bound is a physical
+    edge, a central crossing, not a limit the fit was denied (0.3.3 and before
+    called a b = 0 fit INCONCLUSIVE; CoRoT-37 b and two of our candidates were
+    three such).
     """
     out = []
     for name, v, (lo, hi) in zip(_param_names(spec), x, bounds):
         span = hi - lo
         if span <= 0:
+            continue
+        if name == "b" and lo == 0.0 and v - lo < tol * span and not hi - v < tol * span:
             continue
         if v - lo < tol * span or hi - v < tol * span:
             out.append(name)
@@ -1322,7 +1428,7 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
     def chi2(theta):
         t0_off, dper, log_rp, log_a, b = theta
         per_i, rp_i, a_i = period + dper, np.exp(log_rp), np.exp(log_a)
-        if per_i <= 0 or a_i <= 1.0:
+        if per_i <= 0 or a_i <= 1.0 or b >= 1.0 + rp_i:
             return 1e12
         try:
             model = transit_model(t, t0 + t0_off, per_i, rp_i, a_i, b, u=u,
@@ -1346,30 +1452,16 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
 
     bounds = [(-0.5 * dur_days, 0.5 * dur_days), (-p_half, p_half),
               (np.log(0.002), np.log(0.6)), (np.log(a_lo), np.log(a_hi)),
-              (0.0, 0.98)]
+              (0.0, B_MAX)]
 
     rng = np.random.default_rng(20260921)
-    starts = [np.array([0.0, 0.0, np.log(rp0), np.log(a0), 0.3])]
-    for _ in range(max(n_starts - 1, 0)):
-        starts.append(np.array([
-            rng.uniform(-0.3, 0.3) * dur_days, 0.0,
-            np.log(rp0 * rng.uniform(0.6, 1.6)),
-            np.log(np.clip(a0 * rng.uniform(0.6, 1.5), a_lo, a_hi)),
-            rng.uniform(0.0, 0.85)]))
+    starts = _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_starts - 3, rng)
 
-    best = None
-    for theta0 in starts:
-        theta0 = np.array([np.clip(v, lo, hi) for v, (lo, hi) in zip(theta0, bounds)])
-        try:
-            res = minimize(chi2, theta0, method="L-BFGS-B", bounds=bounds,
-                           options=dict(maxiter=600, maxfun=4000))
-        except Exception:  # noqa: BLE001
-            continue
-        if np.isfinite(res.fun) and res.fun < 1e11 and (best is None or res.fun < best.fun):
-            best = res
+    best, n_opt = _multistart(chi2, starts, bounds, 1e11)
     if best is None:
         out.reason = "every optimisation start failed"
         return out
+    best, bounds, widen_note = _widen_if_railed(chi2, best, bounds, dur_days, period, 1e11)
 
     t0_off, dper, log_rp, log_a, b_f = best.x
     per_f, rp_f, a_f = period + dper, float(np.exp(log_rp)), float(np.exp(log_a))
@@ -1403,9 +1495,11 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         "n_baseline_coefficients": len(windows) * (poly_order + 1),
         "a_rs_bounds": [float(a_lo), float(a_hi)],
         "a_rs_bound_source": a_bound_source,
-        "period_halfwidth": float(p_half),
+        "period_halfwidth": float(0.5 * (bounds[1][1] - bounds[1][0])),
         "start_depth_ppm": float(depth0 * 1e6),
         "n_in_transit": n_in,
+        "n_optimisations": int(n_opt),
+        "ephemeris_bounds_widened": widen_note,
         "chi2": float(best.fun),
         "converged": bool(best.success),
         "railed": _railed(best.x, bounds, out.gp),

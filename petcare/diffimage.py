@@ -32,10 +32,12 @@ null image and refitting.  That works with three transits as well as with
 eighty, where a bootstrap over epochs does not (with three epochs it reported
 DS Tuc A b to 0.12 arcsec).
 
-The PRF is an elliptical Moffat integrated over the pixel, fitted to each
-sector's own out-of-transit image.  It is not the TESS PRF, and the
-calibration's systematic floor (``pc_centroid.SYS_FLOOR_PIX``) is what that
-costs.
+The PRF is the SPOC pixel-response model from MAST (``TessPRF``), interpolated
+to the target's detector position, with a Gaussian blur (``BLURS``) chosen by
+the fit to each sector's own out-of-transit image.  The SPOC models are
+commissioning-era and sharper than most sectors' images; the calibration's
+systematic floor (``pc_centroid.SYS_FLOOR_PIX``) is what the remaining
+mismatch costs.
 """
 
 from __future__ import annotations
@@ -118,7 +120,8 @@ def stars_from_gaia(ra, dec, epoch_jyear, depth_ppm=None, radius=150.0, neighbou
 
     Without pc_neighbours, the target is the brightest source within 2 arcsec,
     and a neighbour is viable when a total eclipse of it could produce
-    ``depth_ppm`` (no aperture weighting -- generous on purpose).
+    ``depth_ppm`` -- a depth on de-diluted flux, so ``depth / flux ratio`` -- with
+    no aperture weighting (generous on purpose).
     """
     from . import catalogs
     rows = catalogs.gaia_cone(ra, dec, radius)
@@ -165,7 +168,11 @@ def stars_from_gaia(ra, dec, epoch_jyear, depth_ppm=None, radius=150.0, neighbou
             req = nb[sid].get("required_eclipse_depth")
             viable = nb[sid].get("verdict") != "excluded" and req is not None and 0 < req <= 1
         else:
-            viable = bool(depth_ppm) and depth_ppm * 1e-6 * (1 + ratio) / ratio <= 1
+            # depth_ppm is the light curve's, already corrected for every catalogued
+            # neighbour, so it is in units of the target's flux: depth / ratio, not
+            # depth * (1 + ratio) / ratio, which counts the dilution twice
+            # (found in an external audit)
+            viable = bool(depth_ppm) and depth_ppm * 1e-6 / ratio <= 1
         stars.append(Star(id=sid, dra=dra - tgt[1], ddec=ddec - tgt[2], tmag=tm, ratio=ratio,
                           viable=viable, sep=sep_t))
     return stars

@@ -128,13 +128,13 @@ best-covered of thirteen shown).
 ![DS Tuc A c individual transits](docs/images/dstuc_c_transits_individual.png)
 
 **Is the dip bigger than what the detrending invents?** (`pc-interp`) The same mask
-dropped at 399 random times on this star shows what interpolating the GP across a gap
+dropped at 408 random times on this star shows what interpolating the GP across a gap
 leaves behind on its own; the real epochs are compared with that.
 
 ![DS Tuc A c interpolation test](docs/images/dstuc_c_interp.png)
 
 **Each transit fitted jointly with the variability, against the same fit where there is
-no transit** (`pc-jointgp`). The candidate (red line, right) stands 9.7σ above the
+no transit** (`pc-jointgp`). The candidate (red line, right) stands 10.3σ above the
 null phases.
 
 ![DS Tuc A c joint GP test](docs/images/dstuc_c_jointgp.png)
@@ -173,11 +173,11 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 | `pc-rotation` | is the period a harmonic of the rotation period? |
 | `pc-phasecurve` | is the dip a sharp transit, or the star's own modulation at that period — does it repeat where the star repeats? Modulation is blamed only in a view that could see a transit of the candidate's depth. |
 | `pc-shapetime` | does the transit keep its duration and depth over the years, as a planet's does? |
-| `pc-interp` | is the dip larger than what the GP interpolation across the mask invents at random times on this star? |
-| `pc-jointgp` | is each transit significant when fitted jointly with the variability, nothing masked? |
-| `pc-uniqueness` | is the dip unique in the fold, and a dip (ModShift, SHP)? |
 | `pc-epochaudit` | do the transits agree when each is fitted together with the star's variability? Overrules a FAIL from `pc-depths`, `pc-shapetime` or `pc-oddeven` when they do |
 | `pc-flares` | is the fold carried by flare-adjacent cadences? |
+| `pc-interp` | is the dip bigger than what the masked-GP interpolation invents on its own at phases with no transit? |
+| `pc-jointgp` | fitted transit by transit together with a restrained GP, is the depth significant against the same fit at null phases? |
+| `pc-uniqueness` | ModShift and the related Robovetter metrics: is the dip unique in the fold, and is it a dip? Reports numbers only; gives no verdict. |
 | `pc-transitlike` | in raw flux, is the dip shaped like a transit rather than a rotation minimum or a flare decay? Grazing (V-shaped) transits count as transits. |
 | `pc-gap` | is the transit ever seen with data on both sides, or only at the edges of gaps? (on request: `--only gap`) |
 | `pc-instrument` | does the signal track the spacecraft rather than the star? |
@@ -187,7 +187,7 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 | tool | question |
 |---|---|
 | `pc-centroid` | does the flux deficit come from the target's pixels? |
-| `pc-pixels` | what does each pixel's folded light curve look like (in the style of LATTE)? |
+| `pc-pixels` | what does the folded light curve of every pixel around the target look like? (a figure for vetters) |
 
 ### Tier 3 — external archives
 
@@ -215,6 +215,144 @@ interpreter it was installed into.
 contaminates every star within a few arcminutes and produces an apparently
 independent candidate on each. It is close to free and catches them wholesale,
 before any pixel work.
+
+---
+
+## How a run works
+
+What happens when `petcare` is run on one candidate, in order. The test list
+and the order are `TESTS` in `petcare/driver.py`.
+
+**1. The driver.** It builds each test's own argument parser and calls its
+`run(ctx)`, so a test behaves the same from the driver as from its own
+command. It merges the JSONs. Tier 0 runs first, then `pc-fit`, then every
+test that reads the fit. Tier 2 and tier 3 run only when asked for (`--tiers`,
+or `--only name`). The driver makes one decision of its own, the duration
+retry:
+
+- *Duration retry* (`driver.t14_retry_seed`). A box search's duration is
+  biased short on active stars, and when the fit cannot converge every
+  duration-dependent test is judged on that short box. If the fit did not
+  converge and the input T14 is under 0.6 of the central-transit duration the
+  star's density allows, the whole pass is run again at 0.8 of the central
+  duration, and that run is the one recorded. The merged record says so
+  (`t14_retry`), and later passes (tier 2, `--only`) start from the same
+  duration. `--no-t14-retry` switches it off.
+
+**2. `pc-fit` makes the input; it is not a test.** It produces the ephemeris,
+depth, duration and geometry that the later tests use. Its status says whether
+the fit is a measurement. It never refutes anything.
+
+- *Variability model.* GP hyperparameters are fitted on transit-masked data,
+  then held fixed while the transit is fitted (design rule 2).
+- *Two fits.* A GP + transit fit and a local fit (a polynomial baseline per
+  transit window, fitted together with the transit) both run. `_choose_fit`
+  keeps the GP fit unless its depth falls a factor of 2 short of the local
+  fit's, which means the GP absorbed the transit. A fit is disqualified first
+  if it did not converge, its depth is not positive, it is no better than no
+  transit, or Rp/R* (or a/R* with no stellar density) sits on a bound.
+- *Starts* (0.3.4). Each fit is optimized from a structured set of starts:
+  - the default start;
+  - a grid in b (0.1, 0.45, 0.75, 0.92), each with the a/R* that reproduces
+    the seed duration;
+  - a grazing start (b = 1);
+  - one random start.
+
+  The best result is then polished from where it landed. If t0 or the
+  period finishes on its bound, that bound is widened (×3, capped at 1 T14
+  and 2% of P) and the fit continues from there, once.
+- *Grazing* (0.3.3). b runs up to 1 + Rp/R*. b = 0 is a physical edge, not a
+  railed parameter.
+- *Duration re-seed.* If the fitted T14 exceeds the seed by more than 25%,
+  the variability model and the fit are redone with the fitted duration. A
+  second pass whose depth collapses falls back to the first pass's ephemeris.
+  Re-seeding only ever lengthens the duration. If instead the first pass ends
+  with a/R* on the upper bound set by the stellar density (a transit shorter
+  than the star allows, usually from a short search seed), the second pass is
+  seeded with the density's T14 at b = 0.5. Whichever pass has the larger
+  ΔlnL against no transit is kept (0.3.4).
+- *Error rescale.* If the GP-fit residual is noisier than the errors claimed,
+  the fit is redone once with the errors scaled up.
+- *Self-check.* The fit is INCONCLUSIVE when Rp/R* or b (or an unbounded
+  a/R*) is railed, or when there are fewer than 2 usable epochs. It is a FLAG
+  when a/R* sits on its density-derived bound, or when the ephemeris drifted
+  by more than 0.25 T14 over the baseline. The ratio of GP amplitude to depth
+  is reported and judged by nothing (0.3.6): a large ratio is normal on young
+  stars.
+
+**3. `--use-fit`.** Every test after the fit reads `fit.json`
+(`cli.Context._apply_fit_refinement`):
+
+- *Fit is PASS or FLAG:* the test works at the fitted P, t0, duration and
+  depth.
+- *Fit is INCONCLUSIVE or ERROR:* the test keeps the input ephemeris, takes
+  the fitted T14 only if no duration was given, and marks the depth as
+  unverified.
+
+**4. Tests that need a measured ephemeris.** `pc-secondary` reports a
+too-deep secondary as a FAIL only when the ephemeris it folds on was
+measured. That is the case when the fit refined it, or (0.3.1) when the
+fit's own P and t0 agree with the input ephemeris to 0.01 in phase across
+the data span and their own phase error is below 0.01. This holds even if
+the fit as a whole was INCONCLUSIVE. Otherwise a deep secondary is a FLAG.
+
+**5. One test overrules others** (`petcare/verdict.py`). If `pc-epochaudit`
+passes, a FAIL from `pc-depths`, `pc-shapetime` or `pc-oddeven` counts as a
+FLAG. If the audit finds odd and even depths consistent, a FAIL from
+`pc-oddeven` counts as a FLAG. The per-test records are never edited; the
+merged summary lists every overrule.
+
+The same module gives the one-word **disposition** in the merged summary
+(`verdict.disposition`). It is not a score:
+
+- `REFUTED`: a test failed (after the overrules above).
+- `NO TRANSIT RECOVERED`: nothing failed, but the fit is neither PASS nor
+  FLAG and `pc-phasecurve` found no sharp dip, so passes from the other tests
+  mean nothing.
+- `SURVIVING`: everything else.
+
+**6. Every light-curve test leaves a plot.** A test that stops before drawing
+its own figure still gets one (`plotting.fallback_plot`, called from
+`driver._run_one` and `cli.finish` before the JSON is written). The fallback
+plot has four panels, stamped with the verdict:
+
+- the light curve with the variability model;
+- the full-orbit fold with variability kept;
+- the full-orbit fold with variability removed (transit and phase 0.5
+  shaded);
+- the transit window.
+
+`FALLBACK_TESTS` lists which tests get one.
+
+**7. Pixels** (`pc-centroid`, engine in `petcare/diffimage.py`).
+
+- *Difference image.* Per sector, each pixel gets its own quadratic baseline
+  in every transit window. The baseline minus the in-transit mean is a depth
+  image, and the epochs are combined with inverse-variance weights.
+- *Scene.* The scene is every Gaia DR3 star in the cutout, propagated to the
+  sector's epoch. It is drawn with the SPOC PRF (from MAST, interpolated to
+  the detector position, with a fitted Gaussian blur) and registered to the
+  out-of-transit image. That fit has a global shift, free fluxes for bright
+  neighbors and a background plane.
+- *Position and source.* One PRF fitted at a free position gives the offset.
+  One PRF fitted at each star's position in turn gives a chi-square for each
+  star as the source.
+- *Noise.* It comes from the same image built at 24 null phases. The
+  position error comes from injecting the fitted signal into those nulls and
+  refitting.
+- *Combining sectors.* Each sector's error is inflated by its reduced
+  chi-square, its registration shift and a 0.03 px floor. Sectors are then
+  combined, with a Birge-ratio scaling when they disagree.
+- *Verdicts.* A neighbor must beat the target by more than the null-derived
+  look-elsewhere margin before it is named as the source. An offset that
+  rotates with spacecraft roll is a PRF systematic and only a FLAG.
+- *Precision.* Position precision is about 2 px divided by the transit S/N.
+
+**8. What the driver writes.** `out/<target>/<test>.json` per test,
+`petcare.json` merged, and `summary.csv` with each test's status and reason and
+the vetting metrics as `m_*` columns. Turning a set of statuses into a shortlist
+or a plot gallery is left to your own scripts (see
+[`docs/batch_runs.md`](docs/batch_runs.md)).
 
 ---
 

@@ -520,6 +520,8 @@ def finish(result: Result, ctx: Context) -> int:
     including FAIL -- a refuted candidate is a successful test run.  Only
     ERROR returns non-zero, so a batch driver can tell a crash from a verdict.
     """
+    from .plotting import fallback_plot
+    fallback_plot(ctx, result)          # a test that stopped early still shows its data
     path = result.write(ctx.out)
     if not getattr(ctx.args, "quiet", False):
         print(result.summary_line())

@@ -90,7 +90,8 @@ def lco_frames(ra: float, dec: float, max_frames: int = 500,
                   reduction_level, max_frames, max_age_days=max_age_days)(fetch)
 
 
-def required_depth_on_companion(depth_ppm: float, dmag: float) -> float | None:
+def required_depth_on_companion(depth_ppm: float, dmag: float,
+                                in_dilution_correction: bool = False) -> float | None:
     """Eclipse depth the companion would need to fake this signal, as a fraction.
 
     If the dip is on a companion contributing a fraction ``f`` of the blended
@@ -98,6 +99,17 @@ def required_depth_on_companion(depth_ppm: float, dmag: float) -> float | None:
     magnitude difference ``dmag`` the companion-to-target flux ratio is
     ``10 ** (-0.4 * dmag)``, so ``f = ratio / (1 + ratio)`` and the required
     depth is ``depth_observed * (1 + 1 / ratio)``.
+
+    That holds when ``depth_ppm`` is the depth of the *blend* of the two stars:
+    a companion the light curve's dilution correction did not know about (an
+    unresolved AO or speckle companion).  When the companion is a catalogued
+    star whose light the extraction already removed
+    (``in_dilution_correction=True``; tessquicklook's ``fcor`` is corrected for
+    every Gaia/TIC neighbour), ``depth_ppm`` is already in units of the
+    target's own flux, and the required depth is ``depth_observed / ratio``.
+    Using ``1 + 1 / ratio`` there counts the dilution twice: for DS Tuc B
+    (ratio 0.43) it asked for 3.3x the depth where 2.3x is right
+    (found in an external audit).
 
     Returns ``None`` when ``dmag`` is missing.  Values above 1 are impossible
     and exclude the companion outright.
@@ -118,6 +130,8 @@ def required_depth_on_companion(depth_ppm: float, dmag: float) -> float | None:
     ratio = 10.0 ** (-0.4 * dmag)
     if ratio <= 0:
         return None
+    if in_dilution_correction:
+        return float(depth_ppm / 1e6 / ratio)
     return float(depth_ppm / 1e6 * (1.0 + 1.0 / ratio))
 
 

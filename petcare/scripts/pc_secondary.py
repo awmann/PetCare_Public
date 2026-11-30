@@ -46,7 +46,7 @@ from ..plotting import (C_ALT, C_BAD, C_BINNED, C_MODEL, C_OK, annotate_status,
 from ..result import Result
 
 TEST = "secondary"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 #: Significance at which a dip away from the transit is worth a human's time.
 #: PROVISIONAL: 4 sigma on a phase scan of a few hundred trials expects ~0.01
@@ -430,6 +430,19 @@ def run(ctx: cli.Context) -> Result:
         # fits, one of them at phase 0.047 with an implied e cos w of -0.71.
         ephemeris_measured = getattr(ctx.candidate, "source", None) == "pc_fit"
         r.metrics["ephemeris_source"] = getattr(ctx.candidate, "source", None)
+        if not ephemeris_measured:
+            # 0.3.1: a fit that failed its self-check for another reason
+            # (variability model as large as the dip, a parameter on a bound) can still
+            # have pinned down P and t0.  When it did, and they put every epoch in the
+            # data at the same phase as the input ephemeris, the phase axis here is
+            # measured after all.
+            fit_ok, fit_note = _fit_confirms_ephemeris(ctx, p.t, period)
+            r.metrics["fit_confirms_ephemeris"] = fit_ok
+            r.metrics["fit_ephemeris_check"] = fit_note
+            if fit_ok:
+                ephemeris_measured = True
+                limit_note = (limit_note + " " if limit_note else "") + (
+                    "Ephemeris: input, confirmed by pc_fit's own P and t0 (" + fit_note + ").")
         if best_depth >= SECONDARY_FAIL_DEPTH_PPM and not ephemeris_measured:
             r.flag(f"secondary eclipse {where}: {best_depth:.0f} ppm "
                    f"({best_depth / 1e4:.2f}%) at {best_z:.1f} sigma -- deep "
@@ -833,3 +846,40 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+#: pc_fit's P and t0 confirm the input ephemeris when they put every epoch in the data
+#: within this fraction of an orbit of the input phase, and their own uncertainty is
+#: no larger (0.3.1).
+FIT_EPHEM_PHASE_TOL = 0.01
+
+
+def _fit_confirms_ephemeris(ctx, t, period_in):
+    """(ok, note): does pc_fit's P/t0, even from a fit that failed its self-check,
+    agree with the input ephemeris to FIT_EPHEM_PHASE_TOL in phase over the whole
+    data span, with its own phase uncertainty below the same tolerance?"""
+    import json
+    path = ctx.out / ctx.target.slug / (
+        f"fit_c{ctx.candidate.index}.json" if ctx.candidate.index else "fit.json")
+    try:
+        m = (json.loads(path.read_text()).get("metrics") or {})
+    except (OSError, ValueError):
+        return False, "no fit.json"
+    try:
+        P, Pe = float(m["period"]), float(m["period_err"])
+        T0, T0e = float(m["t0_btjd"]), float(m["t0_err"])
+        P0, T00 = float(period_in), float(ctx.candidate.t0_btjd)
+    except (KeyError, TypeError, ValueError):
+        return False, "fit has no P/t0 with errors"
+    if not all(np.isfinite(x) for x in (P, Pe, T0, T0e, P0, T00)) or Pe <= 0 or T0e <= 0:
+        return False, "fit P/t0 errors not finite"
+    t = np.asarray(t, float)
+    n = np.round((np.array([np.nanmin(t), np.nanmax(t)]) - T0) / P)
+    # predicted mid-times of the first and last epochs in the data, fit vs input
+    fit_tc = T0 + n * P
+    in_tc = T00 + np.round((fit_tc - T00) / P0) * P0
+    drift = float(np.max(np.abs(fit_tc - in_tc)) / P0)
+    sig = float(np.max(np.sqrt(T0e ** 2 + (n * Pe) ** 2)) / P0)
+    note = (f"fit vs input phase drift {drift:.4f}, fit phase error {sig:.4f} over the data; "
+            f"tolerance {FIT_EPHEM_PHASE_TOL:g}")
+    return bool(drift <= FIT_EPHEM_PHASE_TOL and sig <= FIT_EPHEM_PHASE_TOL), note

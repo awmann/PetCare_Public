@@ -52,13 +52,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from .. import cli
+from .. import cli, ephem
 from ..plotting import C_ALT, C_BAD, C_BINNED, C_DATA, C_MODEL, annotate_status, bin_series, figure, save
 from ..result import Result
 from ..stellar import RHO_SUN_CGS
 
 TEST = "transitlike"
-VERSION = "0.3.0"       # 0.3.0: grazing transits, flare margin scaled with the dip
+VERSION = "0.3.1"       # 0.3.1: the star's other signals are masked, as in every other test
+                        # 0.3.0: grazing transits, flare margin scaled with the dip
 
 #: Transit against no dip at all.
 MIN_DBIC_FLAT = 10.0
@@ -293,6 +294,18 @@ def run(ctx: cli.Context) -> Result:
     expo = np.clip(np.asarray(lc.cadence_s, float)[ok][o], 20.0, 1800.0) / 86400.0
     period, t0 = float(ctx.candidate.period), float(ctx.candidate.t0_btjd)
 
+    # The star's other signals are removed (2 x T14, as pc_fit does), so a sibling's transit inside an
+    # event window is not fitted as part of this dip's baseline or shape.  A known signal whose transits
+    # coincide with the candidate's is the candidate itself listed again, and is not masked.
+    dur_h = float(ctx.candidate.duration_h or 24.0 * central_t14_days(period, float(rho)))
+    others = [k for k in (ctx.known or [])
+              if not ephem.match_known(period, t0, dur_h, [k], float(t.min()), float(t.max()))]
+    n_masked = 0
+    if others:
+        km = ephem.mask_known_transits(t, others, width=2.0)
+        n_masked = int(km.sum())
+        t, f, expo = t[~km], f[~km], expo[~km]
+
     m = shape_fit(t, f, expo, period, t0, float(rho), free=bool(getattr(ctx.args, "transitlike_free", False)))
     if m is None:
         r.set_self_check(False, "no event has enough points")
@@ -304,6 +317,7 @@ def run(ctx: cli.Context) -> Result:
                 "MAD of point-to-point differences of the raw flux")
     passes, why = judge(m)
     r.metrics.update({k: (float(v) if isinstance(v, (float, np.floating)) else v) for k, v in m.items()})
+    r.metrics.update(n_known_masked=len(others), n_points_masked=n_masked)
     r.metrics.update(rho_star_gcc=float(rho), thresholds=dict(
         min_dbic_flat=MIN_DBIC_FLAT, min_dbic_flare=MIN_DBIC_FLARE, min_flare_frac=MIN_FLARE_FRAC,
         min_gauss_ratio=MIN_GAUSS_RATIO, impact_grid=list(IMPACT_GRID)))

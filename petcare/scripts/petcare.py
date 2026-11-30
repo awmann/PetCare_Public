@@ -73,6 +73,9 @@ def build_parser():
                    help="run only these tests, whatever their tier")
     g.add_argument("--skip", nargs="+", default=[])
     g.add_argument("--list-tests", action="store_true")
+    g.add_argument("--no-t14-retry", action="store_true",
+                   help="do not re-run from a longer duration when the fit fails on a search "
+                        "duration far shorter than the star allows (driver.t14_retry_seed)")
 
     g = ap.add_argument_group("where things are")
     g.add_argument("--catalog", help="stellar parameter catalogue; else "
@@ -111,7 +114,7 @@ def main(argv=None) -> int:
         out=args.out, tiers=tuple(args.tiers), only=tuple(args.only),
         skip=tuple(args.skip), catalog=args.catalog,
         lc_root=tuple(args.lc_root), lc=tuple(args.lc), known=tuple(args.known),
-        no_plot=args.no_plot, quiet=args.quiet)
+        no_plot=args.no_plot, quiet=args.quiet, t14_retry=not args.no_t14_retry)
 
     if args.candidates and (args.lc or args.prot or args.age):
         raise SystemExit("--lc, --prot and --age describe one star; with "
@@ -247,7 +250,7 @@ def _write_summary(rows, path, append: bool = False) -> None:
             pass
     # keep the identifying columns first; the rest in a stable order
     lead = [c for c in ("tic", "name", "candidate_index", "period", "t0_btjd",
-                        "duration_h", "depth_ppm", "n_fail", "n_flag",
+                        "duration_h", "depth_ppm", "disposition", "n_fail", "n_flag",
                         "n_inconclusive", "n_error", "objections")
             if c in df.columns]
     df = df[lead + [c for c in df.columns if c not in lead]]

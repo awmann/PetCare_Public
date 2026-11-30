@@ -29,14 +29,16 @@ pc-extract --tic 410214986 --out data
 
 ## What it finds
 
-Neither planet is refuted by any test.
+Neither planet is refuted by any test; both come out `SURVIVING` in `summary.csv`.
 
 | | planet c | planet b |
 |---|---|---|
-| fit | PASS, 812 ppm, local baseline | PASS, 3984 ppm, GP |
-| PASS / FLAG / INCONCLUSIVE / FAIL | 15 / 4 / 2 / 0 | 16 / 5 / 0 / 0 |
+| fit | PASS, 913 ppm, GP | PASS, 4001 ppm, GP |
+| PASS / FLAG / INCONCLUSIVE / FAIL | 17 / 3 / 2 / 0 | 16 / 5 / 1 / 0 |
 
 Each planet's row in `candidates.csv` masks the other, because the table lists both.
+One INCONCLUSIVE on each is `epoch_audit`, which runs only to overrule a FAIL from
+`depths`, `odd_even` or `shapetime`; none failed.
 
 **A FLAG asks you to look; it isn't a verdict.** Planet b, a confirmed planet, has five
 of them. That is what vetting looks like on a star this active. Worth reading for c:
@@ -44,15 +46,15 @@ of them. That is what vetting looks like on a star this active. Worth reading fo
 - **`neighbours` FLAG:** one star could reproduce the depth if it were eclipsing. It is
   DS Tuc B, a bound companion 5.4" away. PetCare can't rule it out from the catalogue
   alone, which is why the pixel tests exist.
-- **`jointgp` FLAG:** the transit is significant when fitted with the variability, but
-  depth varies between epochs more than the errors allow.
-- **`flares` FLAG:** the transit is 25% deeper with flare cadences masked, so flares
-  were filling it in.
-- **`secondary` FLAG:** a 4.4 sigma feature at phase 0.175.
-- **`centroid` and `pixels` INCONCLUSIVE:** at about 800 ppm, c is not detected well
-  enough in the pixels to locate it. They can't say whether it is on target. For planet
-  b, at about 4000 ppm, both PASS: on target to 0.3 +/- 0.6". Pixel tests have a depth
-  limit, and INCONCLUSIVE is how they report reaching it. It is not a pass.
+- **`jointgp` FLAG:** the transit stands 10.3 sigma above the same fit at null phases, but
+  its depth varies between epochs more than the errors allow.
+- **`flares` FLAG:** 12% of in-transit cadences are flare-affected; masking them makes
+  the transit 24% deeper.
+- **`centroid` PASS, `pixels` INCONCLUSIVE:** the centroid puts c on target, but only to
+  2.6 +/- 4.3", which cannot separate DS Tuc A from B 5.4" away. The per-pixel map peaks
+  off target in one sector of three, which residual variability can do. For planet b, at
+  about 4000 ppm, both PASS: on target to 0.1 +/- 0.5". Pixel tests have a depth limit,
+  and near it they lose the power to tell the two stars apart.
 
 There is deliberately no overall score. Which test objected, and why, is the information.
 
@@ -63,8 +65,8 @@ same TESS sectors:
 
 | input | epochs | fit depth | joint GP, above the null phases | result |
 |---|---:|---:|---:|---|
-| tessquicklook, via `pc-extract` | 12 | 812 ppm | 9.7 sigma | no FAIL |
-| SPOC 120 s PDCSAP | 10 | 860 ppm | 1.3 sigma | `jointgp` FAIL |
+| tessquicklook, via `pc-extract` | 12 | 913 ppm | 10.3 sigma | no FAIL |
+| SPOC 120 s PDCSAP | 10 | 859 ppm | 1.9 sigma | `jointgp` FAIL |
 
 The public SPOC light curve is too noisy to recover this planet with confidence. A
 local-baseline fit still finds a dip of about the right depth, but it is not significant

@@ -55,7 +55,7 @@ STATISTICS = {
     "shape": [("ingress_fraction", +1, "pc_shape:INGRESS_FRACTION_FLAG")],
     "secondary": [("best_sigma", +1, "pc_secondary:SECONDARY_FLAG_SIGMA"),
                   ("ellipsoidal.sigma", +1, "pc_secondary:ELLIPSOIDAL_FLAG_SIGMA")],
-    "fit": [("gp_sigma_over_depth", +1, "pc_fit:GP_SIGMA_OVER_DEPTH_FLAG"),
+    "fit": [("gp_sigma_over_depth", +1, None),
             ("delta_logl_vs_no_transit", -1, None)],
     "duration": [("reconcile_ecc_required", +1, "pc_duration:ECC_FLAG"),
                  ("implied_b", +1, None)],

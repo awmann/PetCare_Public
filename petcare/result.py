@@ -28,6 +28,8 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from .redact import redact
+
 SCHEMA_VERSION = "1.0.0"
 
 # --------------------------------------------------------------------------
@@ -112,7 +114,16 @@ def _git_sha(path: Path | None = None) -> str | None:
             capture_output=True, text=True, timeout=5,
         )
         if out.returncode == 0:
-            return out.stdout.strip() or None
+            sha = out.stdout.strip() or None
+            if sha:
+                # uncommitted edits to tracked files: say so, or a record claims a
+                # commit that did not produce it
+                dirty = subprocess.run(
+                    ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"],
+                    capture_output=True, text=True, timeout=10)
+                if dirty.returncode == 0 and dirty.stdout.strip():
+                    sha += "-dirty"
+            return sha
     except (OSError, subprocess.SubprocessError):
         pass
     return None
@@ -363,7 +374,8 @@ class Result:
         }
         if self.traceback:
             d["traceback"] = self.traceback
-        return _jsonable(d)
+        # nothing a test writes may carry a credential (an error message can quote a login URL)
+        return redact(_jsonable(d))
 
     def filename(self) -> str:
         """``<test>.json``, or ``<test>_c<index>.json`` for multi-candidate stars."""

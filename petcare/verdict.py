@@ -14,6 +14,11 @@ variability, which is the better measurement of what ``pc_depths``,
 The per-test records are never edited.  ``effective_statuses`` returns the
 statuses to count, and the list of what was overruled and why, and the driver
 writes both into the merged summary.
+
+``disposition`` is the one-word outcome that follows from those statuses.  It
+is not a score: REFUTED means a test failed, NO TRANSIT RECOVERED means no test
+failed but neither the fit nor the phase curve found a dip to vet (so a pass
+from the other tests means nothing), SURVIVING is everything else.
 """
 
 from __future__ import annotations
@@ -43,3 +48,36 @@ def effective_statuses(records: dict) -> tuple:
     if audit.get("status") in (Status.PASS, Status.FAIL) and metrics.get("oddeven_consistent"):
         demote("odd_even", "odd and even transits agree when fitted together with the star")
     return status, overruled
+
+
+#: The three outcomes ``disposition`` can give.
+SURVIVING, REFUTED, NO_TRANSIT = "SURVIVING", "REFUTED", "NO TRANSIT RECOVERED"
+
+
+def has_transit(records: dict, status: dict | None = None) -> bool:
+    """Did anything recover a transit worth vetting?
+
+    The fit (PASS or FLAG), or the phase-curve test finding a sharp dip.  Either
+    is enough: the fit's self-checks can fail on a shallow signal that the phase
+    curve still measures at many sigma.
+    """
+    if status is None:
+        status, _ = effective_statuses(records)
+    if status.get("fit") in (Status.PASS, Status.FLAG):
+        return True
+    pc = records.get("phasecurve") or {}
+    return bool((pc.get("metrics") or {}).get("sharp_in"))
+
+
+def disposition(records: dict, status: dict | None = None) -> str:
+    """REFUTED, NO TRANSIT RECOVERED or SURVIVING for a ``{test: record}`` mapping.
+
+    ``status`` lets a caller that re-grades older records pass its own effective statuses.
+    """
+    if status is None:
+        status, _ = effective_statuses(records)
+    if any(v == Status.FAIL for v in status.values()):
+        return REFUTED
+    if not has_transit(records, status):
+        return NO_TRANSIT
+    return SURVIVING

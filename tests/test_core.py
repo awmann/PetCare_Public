@@ -783,3 +783,145 @@ def test_rank_score_adds_capped_terms_and_ignores_missing():
     shipped = rank.load_model()
     assert shipped["features"] and all(len(v["logodds"]) == len(v["edges"]) + 1
                                        for v in shipped["features"].values())
+
+
+def test_b_at_zero_is_not_railed_but_rp_on_a_bound_is():
+    # 0.3.3 and before called a central-crossing fit (b = 0) "at a bound" and
+    # INCONCLUSIVE; b = 0 is a physical edge, not a limit the fit was denied.
+    from petcare.fitting import GPSpec, _railed
+    spec = GPSpec(kind="local polynomial", success=True)
+    bounds = [(-0.1, 0.1), (-1e-3, 1e-3), (np.log(0.002), np.log(0.6)), (1.0, 5.0), (0.0, 1.6)]
+    x = [0.0, 0.0, np.log(0.05), 3.0, 0.0]
+    assert _railed(x, bounds, spec) == []
+    x[2] = np.log(0.6)
+    assert _railed(x, bounds, spec) == ["rp_rs"]
+
+
+def test_structured_starts_cover_every_geometry_whatever_the_bounds():
+    # 0.3.3: widening only the b bound moved 9 of 39 eye-vetted fits; the
+    # structured starts must not depend on the random draw.
+    from petcare.fitting import START_B, GRAZE_START_B, _transit_starts
+    rng = np.random.default_rng(0)
+    s = _transit_starts(10.0, 0.12, 0.05, 25.0, 2.0, 300.0, 1, rng)
+    assert len(s) == 1 + len(START_B) + 1 + 1
+    bs = [float(v[4]) for v in s[1:1 + len(START_B)]]
+    assert bs == list(START_B)
+    assert float(s[1 + len(START_B)][4]) == GRAZE_START_B
+    # a duration-matched start: larger b, shorter chord, smaller a/R*
+    a = [float(np.exp(v[3])) for v in s[1:1 + len(START_B)]]
+    assert all(a[i] > a[i + 1] for i in range(len(a) - 1))
+
+
+def test_railed_ephemeris_bound_is_widened_once():
+    from petcare.fitting import _widen_if_railed
+    from scipy.optimize import OptimizeResult
+    fun = lambda th: (th[0] - 0.08) ** 2 + th[1] ** 2   # minimum beyond t0's +/-0.05 bound
+    bounds = [(-0.05, 0.05), (-1e-3, 1e-3)]
+    best = OptimizeResult(x=np.array([0.05, 0.0]), fun=fun([0.05, 0.0]))
+    res, nb, note = _widen_if_railed(fun, best, bounds, dur_days=0.1, period=10.0, bad=1e9)
+    assert note and "t0" in note
+    assert nb[0] == (-0.1, 0.1)
+    assert abs(res.x[0] - 0.08) < 1e-4
+
+
+def test_required_depth_on_a_companion_does_not_count_dilution_twice():
+    # DS Tuc B: flux ratio 0.4325 to A.  The light curve is already corrected for
+    # it, so a 908 ppm depth on A needs 908 / 0.4325 = 2100 ppm on B, not 3007.
+    from petcare.followup import required_depth_on_companion
+    dmag = -2.5 * np.log10(0.4325)
+    blend = required_depth_on_companion(908.0, dmag)
+    corrected = required_depth_on_companion(908.0, dmag, in_dilution_correction=True)
+    assert abs(blend * 1e6 - 908 * (1 + 1 / 0.4325)) < 1
+    assert abs(corrected * 1e6 - 908 / 0.4325) < 1
+
+
+def test_imaged_companion_is_matched_to_a_gaia_neighbour_by_separation():
+    from petcare.scripts.pc_followup import _in_dilution_correction
+    assert _in_dilution_correction(5.4, [5.38, 40.0])       # DS Tuc B, in Gaia
+    assert not _in_dilution_correction(0.3, [5.38, 40.0])   # a speckle companion Gaia does not list
+    assert not _in_dilution_correction(None, [5.38])
+
+
+# ---- disposition and the duration retry  ----
+
+def test_disposition_rules():
+    from petcare import verdict
+    ok = {"fit": {"status": "PASS"}, "interp": {"status": "PASS"}}
+    assert verdict.disposition(ok) == "SURVIVING"
+    assert verdict.disposition({**ok, "interp": {"status": "FAIL"}}) == "REFUTED"
+    # no failure, but neither the fit nor the phase curve found a dip
+    nofit = {"fit": {"status": "INCONCLUSIVE"}, "interp": {"status": "PASS"}}
+    assert verdict.disposition(nofit) == "NO TRANSIT RECOVERED"
+    sharp = {**nofit, "phasecurve": {"status": "PASS", "metrics": {"sharp_in": True}}}
+    assert verdict.disposition(sharp) == "SURVIVING"
+    # a FAIL the per-epoch audit overrules does not refute
+    over = {"fit": {"status": "FLAG"}, "depths": {"status": "FAIL"}, "epoch_audit": {"status": "PASS"}}
+    assert verdict.disposition(over) == "SURVIVING"
+    from petcare import driver
+    assert driver.summarise(over)["disposition"] == "SURVIVING"
+
+
+def test_t14_retry_seed():
+    from petcare import driver
+    dur = {"status": "PASS", "metrics": {"duration_ratio_observed_over_central": 0.3, "duration_h": 1.5}}
+    r = driver.t14_retry_seed({"fit": {"status": "INCONCLUSIVE"}, "duration": dur})
+    assert r and abs(r["seed_t14_h"] - 0.8 * 1.5 / 0.3) < 1e-9
+    assert driver.t14_retry_seed({"fit": {"status": "PASS"}, "duration": dur}) is None      # the fit converged
+    long = {"status": "PASS", "metrics": {"duration_ratio_observed_over_central": 0.7, "duration_h": 3.5}}
+    assert driver.t14_retry_seed({"fit": {"status": "INCONCLUSIVE"}, "duration": long}) is None
+    assert driver.t14_retry_seed({"duration": dur}) is None                                  # no fit in this pass
+
+
+def test_driver_reruns_pass_at_retry_duration(tmp_path, monkeypatch):
+    from petcare import driver
+    seen = []
+
+    def fake(name, module, target, candidate, opts, uses_fit):
+        seen.append((name, candidate.get("duration")))
+        if name == "fit":
+            return {"test": name, "status": "PASS" if candidate["duration"] > 2 else "INCONCLUSIVE"}
+        if name == "duration":
+            return {"test": name, "status": "PASS",
+                    "metrics": {"duration_ratio_observed_over_central": candidate["duration"] / 5.0,
+                                "duration_h": candidate["duration"]}}
+        return {"test": name, "status": "PASS"}
+
+    monkeypatch.setattr(driver, "_run_one", fake)
+    monkeypatch.setattr(driver.vetting_metrics, "collect", lambda merged: {})
+    tgt, cand = {"tic": 1}, {"period": 3.0, "t0": 1.0, "duration": 1.0}
+    opts = driver.DriverOptions(out=str(tmp_path), only=("fit", "duration"), quiet=True)
+    m = driver.run_candidate(tgt, cand, opts)
+    assert [d for n, d in seen if n == "fit"] == [1.0, 4.0]          # 0.8 x central (5 h)
+    assert m["tests"]["fit"]["status"] == "PASS" and abs(m["t14_retry"]["seed_t14_h"] - 4.0) < 1e-9
+    # a later pass without the fit starts from the retry duration and keeps the note
+    seen.clear()
+    m2 = driver.run_candidate(tgt, cand, driver.DriverOptions(out=str(tmp_path), only=("depths",), quiet=True))
+    assert seen == [("depths", 4.0)] and m2["t14_retry"]["seed_t14_h"] == m["t14_retry"]["seed_t14_h"]
+    # switched off: one pass, the input duration
+    seen.clear()
+    driver.run_candidate(tgt, cand, driver.DriverOptions(out=str(tmp_path / "b"), only=("fit", "duration"),
+                                                         quiet=True, t14_retry=False))
+    assert [d for n, d in seen if n == "fit"] == [1.0]
+
+
+# ---- credentials never reach a record ----
+
+def test_redact_removes_credentials_from_error_text():
+    from petcare.redact import redact, redact_text
+    msg = ("ConnectionError: HTTPSConnectionPool(host='irsa.example.edu', port=443): Max retries exceeded with url: "
+           "/account/signon/login.do?josso_cmd=login&josso_username=someone%40x.org&josso_password=hunter2 (Caused by X)")
+    out = redact_text(msg)
+    assert "hunter2" not in out and "someone" not in out and "irsa.example.edu" in out and "/account/signon/login.do" in out
+    assert "s3cret" not in redact_text("GET https://u:s3cret@host/x failed") and "host/x" in redact_text("GET https://u:s3cret@host/x")
+    assert "abc123" not in redact_text("password=abc123, retrying") and "abc123" not in redact_text('{"api_key": "abc123"}')
+    assert redact_text("depth 1200 ppm, T14=3.2 h, P=4.5 d") == "depth 1200 ppm, T14=3.2 h, P=4.5 d"
+    nested = redact({"reason": msg, "metrics": {"stderr_tail": [msg], "n": 3}, "status": "INCONCLUSIVE"})
+    assert "hunter2" not in str(nested) and nested["metrics"]["n"] == 3 and nested["status"] == "INCONCLUSIVE"
+
+
+def test_result_and_driver_redact(tmp_path):
+    from petcare.result import Result, Target
+    r = Result(test="archival", version="0", target=Target(tic=1))
+    r.inconclusive("failed on https://a.b/login?user=me&password=topsecret")
+    r.metrics["stderr_tail"] = "url: /signon/login.do?josso_password=topsecret"
+    assert "topsecret" not in str(r.to_dict())

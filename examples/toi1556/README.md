@@ -19,8 +19,10 @@ top-level README); without them it reports INCONCLUSIVE and the rest still runs.
 
 ## What it finds
 
-24 tests: 10 PASS, 11 FLAG, 1 FAIL, 2 INCONCLUSIVE (`companion`, until the Sonora grid is
-downloaded, and `followup`, which finds nothing bearing on this candidate).
+25 tests: 11 PASS, 10 FLAG, 1 FAIL, 3 INCONCLUSIVE (`companion`, which needs the star's
+age; `followup`, which finds nothing bearing on this candidate; and `epoch_audit`, which
+runs only to overrule a FAIL from `depths`, `odd_even` or `shapetime`). The one FAIL is
+`centroid` (below), and it is enough: the candidate comes out `REFUTED` in `summary.csv`.
 
 Most of the light-curve tests pass: the dip is box-shaped, odd and even transits match,
 the duration fits the star, and there is no secondary eclipse. A blend that dilutes a
@@ -28,11 +30,11 @@ deep eclipse down to a shallow one looks like a planet in the light curve alone.
 tests that catch it are the ones that look at *where* the light comes from.
 
 **1. The depth depends on the aperture** (`instrument` FLAG). Per sector, the depth
-ranges from 146 to 1658 ppm (chi2 = 344 for 11 dof). A planet's depth does not care which
+ranges from 150 to 1657 ppm (chi2 = 338 for 11 dof). A planet's depth does not care which
 detector recorded it. A neighbour's contribution does, because how much of it falls in
 the aperture changes with the pointing. `crossmatch` sees the same thing between
-pipelines: 749 ppm in tessquicklook, 1038 in TESS-SPOC and 2672 in QLP, each with its own
-aperture, against errors of 20-30 ppm. It is also why the fit's pooled depth (781 ppm) is lower than the
+pipelines: 749 ppm in tessquicklook, 1010 in TESS-SPOC and 2668 in QLP, each with its own
+aperture, against errors of 20-30 ppm. It is also why the fit's pooled depth (782 ppm) is lower than the
 TOI catalogue's: there is no single depth to measure.
 
 **2. The pixels point at a neighbour** (`centroid` FAIL).
@@ -42,7 +44,7 @@ TOI catalogue's: there is no single depth to measure.
 Each row is one sector. In the middle column (where the flux goes missing in transit)
 the dip sits on a star 37.9" to the south-west of the target (red circle, green cross),
 not on the target (black +). In the right column the target-only model leaves almost
-all of the signal behind. Across 10 sectors the offset is 37.3 +/- 0.3" (118 sigma), and
+all of the signal behind. Across 10 sectors the offset is 37.3 +/- 0.3" (119 sigma), and
 the neighbour fits the depth image better than the target by delta-chi2 = 13261, where
 chance alone reaches 25. `pixels` agrees: in every sector where the transit is detected
 per pixel, the deepest pixel is off target.

@@ -45,7 +45,7 @@ from ..plotting import C_ALT, C_BAD, C_BINNED, C_MODEL, annotate_status, figure,
 from ..result import Result
 
 TEST = "interp"
-VERSION = "0.2.0"
+VERSION = "0.3.0"       # 0.3.0: per-sector null scatter (MAD), inverse-variance weighted epochs
 
 #: Mask half-width in transit durations -- must match what prep.prepare masks
 #: (in_transit width=2.5 is a full width of 2.5 T14, so 1.25 T14 either side).
@@ -80,6 +80,48 @@ PASS_SIGMA = 7.0
 #: expectation) the detrending is not the problem, so a low score only flags.
 ARTEFACT_INFLATION = 3.0
 FAIL_SIGMA = 5.0
+#: Per-sector scatter (0.3.0).  The spread of the null depths differs between a
+#: star's sectors (median factor 1.7 over 121 systems, > 2 in a third: cadence, crowding and
+#: activity change), so each real epoch is judged against the nulls of its own sector and the
+#: epochs are combined with inverse-variance weights.  A sector with fewer nulls than this uses
+#: the pooled median and scatter.  The scatter is a MAD; until 0.3.0 it was pooled over all
+#: sectors with a floor of half the standard deviation.
+MIN_SECTOR_FAKES = 8
+
+
+def _mad(x) -> float:
+    x = np.asarray(x, float)
+    return float(1.4826 * np.median(np.abs(x - np.median(x))))
+
+
+def _sector_of(lc):
+    """A function from a time to the sector it falls in (nearest cadence)."""
+    lt = np.asarray(lc.t, float); ls = np.asarray(lc.sector_id)
+    order = np.argsort(lt); lt, ls = lt[order], ls[order]
+
+    def sector(c):
+        i = int(np.clip(np.searchsorted(lt, c), 1, lt.size - 1))
+        return ls[i] if abs(lt[i] - c) < abs(lt[i - 1] - c) else ls[i - 1]
+    return sector
+
+
+def _sector_stat(real_val, real_sec, fake_val, fake_sec):
+    """Per-sector significance of the real values against the nulls.
+
+    Returns ``(z, weighted mean excess, its error, per-epoch (mu, sigma), per-sector table)``.
+    """
+    mu_all, sig_all = float(np.median(fake_val)), max(_mad(fake_val), 1e-7)
+    table = {}
+    for sec in np.unique(fake_sec):
+        x = fake_val[fake_sec == sec]
+        if x.size >= MIN_SECTOR_FAKES:
+            table[sec] = (float(np.median(x)), max(_mad(x), 1e-7), int(x.size))
+    mu = np.array([table.get(sec, (mu_all, sig_all))[0] for sec in real_sec])
+    sig = np.array([table.get(sec, (mu_all, sig_all))[1] for sec in real_sec])
+    w = 1.0 / sig ** 2
+    excess = float(np.sum(w * (real_val - mu)) / np.sum(w))
+    err = float(1.0 / np.sqrt(np.sum(w)))
+    return excess / err, excess, err, (mu, sig), table
 
 
 def add_arguments(ap):
@@ -201,7 +243,7 @@ def run(ctx: cli.Context) -> Result:
         for c in cand:
             m = _measure(t, y, c, t14, cadence)
             if m is not None and clear_ok[np.argmin(np.abs(t - c))]:
-                fakes.append(m)
+                fakes.append((m[0], m[1], c))
                 kept.append(c)
         if kept:
             last_batch = (kept, y)   # one batch's residuals, for the profile plot
@@ -212,14 +254,17 @@ def run(ctx: cli.Context) -> Result:
                               f"{FAKE_CLEARANCE_T14 * 2:g} T14 needed)")
     fake = np.array(fakes)
     fd, fs = fake[:, 0], fake[:, 1]
+    sector = _sector_of(lc)
+    fake_sec = np.array([sector(c) for c in fake[:, 2]])
+    real_sec = np.array([sector(x[1]) for x in real])
 
     # ---- statistics ---------------------------------------------------------
     n = real_depth.size
     mu = float(np.median(fd))
-    sig = float(1.4826 * np.median(np.abs(fd - mu)))
-    sig = max(sig, float(np.std(fd)) * 0.5, 1e-7)
+    sig = max(_mad(fd), 1e-7)                       # pooled over sectors: for scale, the plot and the inflation
     mean_real = float(np.mean(real_depth))
-    z = (mean_real - mu) / (sig / np.sqrt(n))
+    z_pooled = (mean_real - mu) / (sig / np.sqrt(n))
+    z, _, _, (mu_ep, sig_ep), _ = _sector_stat(real_depth, real_sec, fd, fake_sec)
     boot = rng.choice(fd, size=(N_BOOT, n), replace=True).mean(axis=1)
     p_boot = float((np.sum(boot >= mean_real) + 1) / (N_BOOT + 1))
     # Shoulder-corrected depth.  On the fakes, depth and shoulder are tightly
@@ -237,11 +282,13 @@ def run(ctx: cli.Context) -> Result:
             k_fit = np.polyfit(fs[ok], fd[ok], 1)
     fres = fd - np.polyval(k_fit, fs)
     mu_c = float(np.median(fres))
-    sig_c = float(1.4826 * np.median(np.abs(fres - mu_c)))
-    sig_c = max(sig_c, float(np.std(fres)) * 0.5, 1e-7)
+    sig_c = max(_mad(fres), 1e-7)
     real_c = real_depth - np.polyval(k_fit, real_sh)
     mean_c = float(np.mean(real_c))
-    z_c = (mean_c - mu_c) / (sig_c / np.sqrt(n))
+    z_c_pooled = (mean_c - mu_c) / (sig_c / np.sqrt(n))
+    # each epoch against the nulls of its own sector, epochs weighted by 1/sigma^2
+    z_c, excess_c, excess_err, (_, sig_c_ep), sec_table = _sector_stat(real_c, real_sec, fres, fake_sec)
+    sig_sectors = [v[1] for v in sec_table.values()]
     boot_c = rng.choice(fres, size=(N_BOOT, n), replace=True).mean(axis=1)
     p_boot_c = float((np.sum(boot_c >= mean_c) + 1) / (N_BOOT + 1))
     # the white-noise expectation for one epoch's core, for scale
@@ -265,12 +312,20 @@ def run(ctx: cli.Context) -> Result:
         "z_mean_depth": float(z), "p_bootstrap": p_boot,
         "shoulder_over_depth": overshoot if np.isfinite(overshoot) else None,
         "fake_depth_shoulder_corr": fake_corr if np.isfinite(fake_corr) else None,
-        "frac_epochs_above_3sig": float(np.mean((real_depth - mu) > 3 * sig)),
+        "frac_epochs_above_3sig": float(np.mean((real_depth - mu_ep) > 3 * sig_ep)),
         "shoulder_slope": float(k_fit[0]),
         "shoulder_intercept_ppm": float(k_fit[1] * 1e6),
         "corrected_depth_ppm_mean": mean_c * 1e6,
         "corrected_sigma_ppm": sig_c * 1e6,
         "z_corrected": float(z_c), "p_bootstrap_corrected": p_boot_c,
+        # 0.3.0: z_mean_depth and z_corrected are per-sector, weighted; the pooled values are kept beside them
+        "z_mean_depth_pooled": float(z_pooled), "z_corrected_pooled": float(z_c_pooled),
+        "corrected_excess_ppm": excess_c * 1e6, "corrected_excess_err_ppm": excess_err * 1e6,
+        "real_sectors": [int(x) for x in real_sec],
+        "sector_null_scatter_ppm": {str(int(k)): {"median_ppm": v[0] * 1e6, "sigma_ppm": v[1] * 1e6, "n": v[2]}
+                                    for k, v in sec_table.items()},
+        "sector_scatter_max_over_min": (float(max(sig_sectors) / min(sig_sectors)) if len(sig_sectors) > 1 else None),
+        "n_sectors_with_nulls": len(sec_table),
     })
     r.set_self_check(True, f"{fd.size} random windows with the same mask, same GP "
                            f"and the same coverage rule as the {n} real epochs")
@@ -280,9 +335,10 @@ def run(ctx: cli.Context) -> Result:
             f"{sig * 1e6:.0f} ppm per window ({inflation:.1f}x the white noise), "
             f"so the mean stands at {z:.1f} sigma (bootstrap p = {p_boot:.1g}). "
             f"Shoulders average {overshoot:+.2f} of the depth. Correcting each "
-            f"epoch for what its shoulders predict, the excess is "
-            f"{mean_c * 1e6:.0f} +/- {sig_c * 1e6 / np.sqrt(n):.0f} ppm "
-            f"({z_c:.1f} sigma).")
+            f"epoch for what its shoulders predict and judging it against the "
+            f"random windows of its own sector, the excess is "
+            f"{excess_c * 1e6:.0f} +/- {excess_err * 1e6:.0f} ppm "
+            f"({z_c:.1f} sigma; {z_c_pooled:.1f} with one scatter for all sectors).")
     z = z_c   # the verdict uses the shoulder-corrected statistic
     if z >= PASS_SIGMA:
         r.passed(f"the dip is far larger than anything the detrending makes on its "

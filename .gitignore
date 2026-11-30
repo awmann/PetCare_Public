@@ -103,3 +103,6 @@ calibration/*.csv
 # per-star validation numbers, failure post-mortems, and notes addressed to
 # the two people building it.  The shared documentation is README.md.
 DESIGN_NOTES.md
+
+# local backups
+*.bak*

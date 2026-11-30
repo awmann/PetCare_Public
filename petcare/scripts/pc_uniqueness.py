@@ -26,7 +26,8 @@ toward 0.5 brightenings (flares, the other side of the rotation) are as strong.
 
 Thresholds were set on the PetCare benchmark of known young planets (see
 CALIBRATION below): a test that removes real young planets is not used to
-refute.  Until then everything here only flags.
+refute.  Since 0.3.0 the test reports its numbers and gives no verdict: it
+returns PASS whenever it could measure the fold (see the note in ``run``).
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ from .. import prep as pcprep
 from ..plotting import C_BAD, C_BINNED, C_DATA, C_MODEL, annotate_status, figure, save
 
 TEST = "uniqueness"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 #: CALIBRATION, local-baseline ModShift, on 23 known young planets (one with
 #: a single transit is INCONCLUSIVE): weakest MS2 3.6, MS3 5.7, highest SHP
@@ -129,21 +130,18 @@ def run(ctx: cli.Context):
                       "SHP": shp, "n_points": int(t.size), "method": "local quadratic baseline per window"})
     r.set_self_check(ms1 is not None, f"{t.size} binned points; Fred {fred}")
 
-    fails, flags = [], []
-    for name, val, fl, fa_ in (("MS2", ms2, MS2_FLAG, MS2_FAIL), ("MS3", ms3, MS3_FLAG, MS3_FAIL)):
-        if val is None:
-            continue
-        if fa_ is not None and val < fa_ and n_tr >= FAIL_MIN_TRANSITS:
-            fails.append(f"{name} = {val:.1f} < {fa_:g}")
-        elif val < fl:
-            flags.append(f"{name} = {val:.1f}")
-    # SHP compares the deepest dip with the strongest brightening; with one
-    # transit a single flare or rotation crest rivals it (0.30 on a real planet)
-    if shp is not None and n_tr >= 2 and ms1 is not None and ms1 >= SHP_MIN_MS1:
-        if SHP_FAIL is not None and shp > SHP_FAIL:
-            fails.append(f"SHP = {shp:.2f} > {SHP_FAIL:g}")
-        elif shp > SHP_FLAG:
-            flags.append(f"SHP = {shp:.2f}")
+    # 0.3.0: report only.  The fold's noise estimate picks up flares,
+    # sibling transits and rotation residuals; the old MS2/MS3 < -3 FAIL refuted V1298 Tau d
+    # in every run and, alone, removed 52 transit-shaped candidates and no candidate
+    # rejected by eye, so our survey stopped using its verdict.  A test that cannot
+    # fail reports numbers for ranking rather than a FLAG a vetter cannot act on.  What
+    # the old thresholds would have said is kept in the metrics.
+    would = []
+    for name, val, fa_ in (("MS2", ms2, MS2_FAIL), ("MS3", ms3, MS3_FAIL)):
+        if val is not None and val < fa_ and n_tr >= FAIL_MIN_TRANSITS:
+            would.append(f"{name} = {val:.1f} < {fa_:g}")
+    r.metrics["below_old_fail_cut"] = would
+    r.metrics["report_only"] = True
     desc = (f"primary {s['sigma_pri']:.1f} sigma, secondary {s['sigma_sec']:.1f}, next dip "
             f"{s['sigma_ter']:.1f}, biggest brightening {s['sigma_pos']:.1f} (false-alarm "
             f"{fa:.1f}/{fa2:.1f}, Fred {fred:.2f}); "
@@ -153,13 +151,8 @@ def run(ctx: cli.Context):
     if ms1 is None:
         r.inconclusive("the primary dip could not be measured in the fold (too few points in "
                        "the transit window; check the fitted duration). " + desc)
-    elif fails:
-        power.gate(r, ctx, run, "the dip is not unique in the folded light curve: "
-                   + "; ".join(fails) + ". " + desc)
-    elif flags:
-        r.flag("other features in the fold rival the dip (" + "; ".join(flags) + "). " + desc)
     else:
-        r.passed("the dip is the strongest feature in the fold and a dip, not a brightening. " + desc)
+        r.passed("reported, not judged (this test gives numbers for ranking, no verdict). " + desc)
     try:
         if ctx.make_plots:
             _plot(ctx, r, S_series, phases, s, s.get("FA2") or 0)

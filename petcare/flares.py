@@ -112,18 +112,3 @@ def _runs(mask):
         ends.append(m.size - 1)
     return list(zip(starts, ends))
 
-
-
-def _runs(mask):
-    """Contiguous True runs of a boolean array, as (start, end) inclusive."""
-    m = np.asarray(mask, bool)
-    if not m.any():
-        return []
-    d = np.diff(m.astype(int))
-    starts = list(np.flatnonzero(d == 1) + 1)
-    ends = list(np.flatnonzero(d == -1))
-    if m[0]:
-        starts.insert(0, 0)
-    if m[-1]:
-        ends.append(m.size - 1)
-    return list(zip(starts, ends))

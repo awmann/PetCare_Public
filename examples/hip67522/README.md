@@ -20,35 +20,32 @@ the harmonic at 0.708 d, and taking the median across sectors stops it deciding 
 
 | | planet b | planet c |
 |---|---|---|
-| fit | PASS, 4655 ppm | PASS, 3228 ppm |
-| PASS / FLAG / INCONCLUSIVE / FAIL | 14 / 6 / 1 / 0 | 13 / 6 / 2 / 0 |
-| joint GP, above the null phases | FLAG, 40 sigma | PASS, 8.9 sigma |
+| fit | PASS, 5432 ppm | PASS, 3103 ppm |
+| PASS / FLAG / INCONCLUSIVE / FAIL | 15 / 6 / 1 / 0 | 16 / 4 / 2 / 0 |
+| joint GP, above the null phases | FLAG, 40 sigma | PASS, 9.6 sigma |
 | `interp` | PASS | FLAG |
-| `uniqueness` | PASS | FLAG |
 
-The INCONCLUSIVE on both is `companion`, until the Sonora grid is downloaded (`pc-doctor`
-says how). Planet c's second is `pixels`: the difference image peaks off the target in a
-single sector, and one sector is not enough to say so.
+The INCONCLUSIVE on both is `epoch_audit`, which runs only to overrule a FAIL from
+`depths`, `odd_even` or `shapetime`; none failed. Planet c's second is `centroid`: the
+transit is detected at 4.6 sigma in the pixels, under the 5 sigma needed to place it.
+(`companion` also reports INCONCLUSIVE until the Sonora grid is downloaded; `pc-doctor`
+says how.)
 
-**Planet c shows what a test does when it cannot see a planet.** On their own statistics,
-`interp` and `uniqueness` both object to c:
+**Planet c shows what a test does when it cannot see a planet.** On its own statistics,
+`interp` objects to c: only 6 epochs, and on a star this active the same detrending at
+random times scatters by 93 times the white noise. Judged epoch by epoch against the random windows
+of its own sector, the shoulder-corrected excess stands at 1.9 sigma.
 
-- `interp`: only 6 epochs, and on a star this active the same detrending at random times
-  scatters by 90 times the white noise, so the mean depth stands at 2.7 sigma.
-- `uniqueness`: residual variability makes stronger dips and brightenings elsewhere in the
-  fold (primary 13 sigma, secondary 28 sigma).
-
-Before either test fails a candidate, it injects copies of the candidate's own depth at 12
-other phases and asks how often those pass. For c, 33% and 25% do: on this star the tests
-would also object to a real transit this deep, so they cannot refute it, and the result is
-a FLAG that records the power. A deeper transit, or one the tests could have seen and did
+Before it fails a candidate, the test injects copies of the candidate's own depth at 12
+other phases and asks how often those pass. For c, 33% do: on this star the test would
+also object to a real transit this deep, so it cannot refute it, and the result is a FLAG
+that records the power. A deeper transit, or one the tests could have seen and did
 not, still fails.
 
-b's `jointgp` FLAG is not about significance: b stands 40 sigma above the same fit at 16
+b's `jointgp` FLAG is not about significance: b stands 40 sigma above the same fit at 46
 phases with no transit, but its 18 per-transit depths scatter more than their errors
-allow (chi2 169 for 17 dof). Spots crossed by the planet, or unocculted spots changing
+allow (chi2 180 for 17 dof). Spots crossed by the planet, or unocculted spots changing
 between transits, do that to a real planet, so depth consistency only ever flags.
 
 Read a FLAG as "look at this, for this reason". c's other flags are worth reading too:
-`flares` finds the transit 48% deeper with flares masked, and `secondary` a 4.6 sigma bump
-at phase 0.115 on a star whose variability puts such bumps everywhere.
+`flares` finds the transit 47% deeper with flares masked.
