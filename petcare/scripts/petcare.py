@@ -73,6 +73,12 @@ def build_parser():
                    help="run only these tests, whatever their tier")
     g.add_argument("--skip", nargs="+", default=[])
     g.add_argument("--list-tests", action="store_true")
+    g.add_argument("--injected_planet", "--injected-planet", dest="injected", action="store_true",
+                   help="injection-recovery mode: the candidate was injected into the light curve, so "
+                        "the tests that cannot see it are never run -- pixels (centroid, pixels), "
+                        "catalogue lookups (astrometry, neighbours) and archives (followup, "
+                        "archival, crossmatch).  Stellar parameters and every light-curve test run as "
+                        "usual.  The recovery rate that results is that of the light-curve tests only")
     g.add_argument("--no-t14-retry", action="store_true",
                    help="do not re-run from a longer duration when the fit fails on a search "
                         "duration far shorter than the star allows (driver.t14_retry_seed)")
@@ -105,16 +111,18 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.list_tests:
-        print(f"{'test':<12s} {'tier':<5s} uses pc_fit")
+        print(f"{'test':<12s} {'tier':<5s} {'uses pc_fit':<12s} with --injected_planet")
         for name, _, tier, uses_fit in driver.TESTS:
-            print(f"{name:<12s} {tier:<5d} {'yes' if uses_fit else 'no'}")
+            print(f"{name:<12s} {tier:<5d} {'yes' if uses_fit else 'no':<12s} "
+                  f"{'skipped' if name in driver.INJECTED_SKIP else 'run'}")
         return 0
 
     opts = driver.DriverOptions(
         out=args.out, tiers=tuple(args.tiers), only=tuple(args.only),
         skip=tuple(args.skip), catalog=args.catalog,
         lc_root=tuple(args.lc_root), lc=tuple(args.lc), known=tuple(args.known),
-        no_plot=args.no_plot, quiet=args.quiet, t14_retry=not args.no_t14_retry)
+        no_plot=args.no_plot, quiet=args.quiet, t14_retry=not args.no_t14_retry,
+        injected=args.injected)
 
     if args.candidates and (args.lc or args.prot or args.age):
         raise SystemExit("--lc, --prot and --age describe one star; with "
@@ -124,7 +132,7 @@ def main(argv=None) -> int:
         raise SystemExit("nothing to do: give --candidates, or --tic with "
                          "--period and --t0")
 
-    rows, t0 = [], time.time()
+    rows, paths, t0 = [], [], time.time()
     for i, (target, candidate) in enumerate(jobs, start=1):
         label = target.get("name") or f"TIC {target.get('tic')}"
         if not args.quiet:
@@ -132,10 +140,18 @@ def main(argv=None) -> int:
                   f"P={candidate.get('period')} d")
         merged = driver.run_candidate(target, candidate, opts)
         rows.append(driver.summary_row(merged))
+        paths.append(merged["path"])
         if not args.quiet:
             s = merged["summary"]["counts"]
             print(f"    -> {merged['path']}  "
                   + " ".join(f"{k}:{v}" for k, v in s.items() if v))
+
+    # One rule looks across a star's candidates: a signal that is an eclipsing binary by its
+    # secondary eclipse fails every other signal on that star (petcare.verdict).
+    for merged in driver.apply_eb_host(paths):
+        rows[paths.index(merged["path"])] = driver.summary_row(merged)
+        if not args.quiet and merged["tests"].get("eb_host", {}).get("status") == "FAIL":
+            print(f"    eb_host: {merged['path']}: {merged['tests']['eb_host']['reason']}")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

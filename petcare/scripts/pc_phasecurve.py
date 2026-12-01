@@ -77,6 +77,7 @@ from scipy import stats
 from .. import cli, ephem
 from .. import prep as pcprep
 from ..plotting import (
+    annotate_context,
     C_ALT,
     C_BAD,
     C_BINNED,
@@ -825,7 +826,7 @@ def _plot_lightcurve_sectors(ctx, r, lc, p, sec, meas, per_sector, period, t0, d
     ax[-1].set_xlabel("BTJD")
     ax[0].set_title("raw light curve by sector; predicted transits shaded, "
                     "PetCare's variability model in green", fontsize=10)
-    annotate_status(fig, r)
+    annotate_context(fig, r, "light curve by sector")
     return save(fig, ctx.plot_path("lightcurve_sectors"))
 
 
@@ -872,8 +873,7 @@ def _plot_transits(ctx, r, lc, p, sec, meas, per_sector, period, t0, dur):
     ax[-1, 0].set_xlabel("hours from predicted mid-transit")
     ax[-1, 1].set_xlabel("hours from predicted mid-transit")
     total = len(cover)
-    fig.suptitle(f"{n} best-covered of {total} transits", y=0.995, fontsize=9)
-    annotate_status(fig, r)
+    annotate_context(fig, r, f"individual transits ({n} best-covered of {total})")
     return save(fig, ctx.plot_path("transits_individual"))
 
 

@@ -35,5 +35,43 @@ files to free space mid-run.
 `--only` and `--skip` re-run or leave out named tests, and a pass with `--only` merges into
 the existing `petcare.json`.
 
+## Injection-recovery runs
+
+To measure how often the tests keep a planet, inject transits into your own light curves
+and vet them like any candidate, with one extra flag:
+
+```bash
+petcare --candidates injected.csv --lc-root /data/injected_lcs --tiers 0 1 \
+        --injected_planet --no-plot --out /data/petcare_injections
+```
+
+PetCare does not do the injecting: the light curves you point it at must already contain
+the transit, and the table gives its period, epoch and duration as for a real candidate.
+
+An injected transit exists only in the light curve. The pixels do not hold it, and no
+catalogue or archive knows about it, so the tests that look there would return the host
+star's own answer for every injection on it. With `--injected_planet` the driver never
+runs them, whatever `--tiers` or `--only` ask for:
+
+| skipped | why |
+|---|---|
+| `pc-centroid`, `pc-pixels` | pixel-level: the cutouts do not contain the transit |
+| `pc-astrometry`, `pc-neighbours` | Gaia lookups: they describe the star, not the injection |
+| `pc-followup`, `pc-archival`, `pc-crossmatch` | ground-based and other-pipeline data: none of it contains the transit |
+
+The stellar parameters and every light-curve test run as usual. `petcare --list-tests
+--injected_planet` prints which tests run. Each merged record lists what was skipped
+(`injected`), `summary.csv` has an `injected` column, and results of the skipped tests
+left in the output folder by an ordinary run are not carried into the record. Once the
+star's parameters are cached (or come from `--catalog`), a run in this mode makes no
+network request, so it can be run in bulk.
+
+Two things to keep in mind when reading the result:
+
+- **It is the recovery rate of the light-curve tests only.** The skipped tests can reject
+  real planets too (in a crowded field, for example), and injections cannot measure that.
+- **Use a separate output folder** from the real candidates on the same star, so records
+  of injected and real signals never merge.
+
 **Look for repeated signals.** `pc-dedup` finds the same signal on several nearby stars,
 which is usually one bright eclipsing binary contaminating its neighbours.

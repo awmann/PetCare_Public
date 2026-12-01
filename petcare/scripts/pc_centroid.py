@@ -52,7 +52,7 @@ from ..plotting import annotate_status, figure, save
 from ..result import Result
 
 TEST = "centroid"
-VERSION = "0.3.0"
+VERSION = "0.3.1"       # 0.3.1: an offset with no star named must reach 4 sigma to FAIL
 
 #: Cutout size in pixels.
 DEFAULT_CUTOUT = 15
@@ -101,6 +101,10 @@ OFFSET_FAR_PIX, OFFSET_NEAR_PIX = 1.0, 0.5
 #: at 0.09 px on one TOI.  Offsets that turn with the spacecraft stay a FLAG.
 #: On our eye-vetted survey candidates this fails 0 of 53 planet-like or known.
 OFFSET_FAIL_PIX = 0.25
+#: 0.3.1: ...and this significant.  At the 3 sigma flag level it failed TOI-451 c (0.48 px at
+#: 3.5 sigma; 2.6 sigma with the previous fit of the same light curve), so one fit revision decided it.  Between
+#: 3 and 4 sigma with no star named it is a FLAG.  A named star still fails on its chi-square margin, as before.
+OFFSET_SIGMA_FAIL_UNNAMED = 4.0
 #: Chi-square margin by which a neighbour must beat the target to be named
 #: the source (FAIL) or suspected (FLAG), and by which a viable neighbour must
 #: lose to the target to count as excluded.  Chi-squares are scaled by each
@@ -412,14 +416,17 @@ def run(ctx: cli.Context) -> Result:
                + (f"{name(best)} fits better than the target by delta-chi2 = {margin:.0f}."
                   if not best["is_target"] else "the target is still the best catalogued star.")
                + why)
-        if named or off_px >= OFFSET_FAIL_PIX:
+        if named or (off_px >= OFFSET_FAIL_PIX and osig >= OFFSET_SIGMA_FAIL_UNNAMED):
             r.fail("off target: " + msg
                    + (f" A star that could produce the depth is named (flag-level null "
                       f"{dchi2_flag:.0f})." if named else
                       f" The offset is {off_px:.2f} px, at or beyond {OFFSET_FAIL_PIX:g} px."))
         else:
             r.flag("possibly off target: " + msg
-                   + f" Under {OFFSET_FAIL_PIX:g} px with no star named: a warning only.")
+                   + (f" Under {OFFSET_FAIL_PIX:g} px with no star named: a warning only."
+                      if off_px < OFFSET_FAIL_PIX else
+                      f" The offset is {off_px:.2f} px but under {OFFSET_SIGMA_FAIL_UNNAMED:g} sigma, "
+                      f"with no star named: a warning only."))
     else:
         open_ = [h for h in hyps if not h["is_target"] and h["viable"]
                  and h["chi2"] - tgt["chi2"] < DCHI2_EXCLUDE]

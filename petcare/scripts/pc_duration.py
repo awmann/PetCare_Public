@@ -268,9 +268,15 @@ def run(ctx: cli.Context) -> Result:
                f"R* would need to be a factor of "
                f"{rp_rj / ceiling:.1f} smaller.{rv}")
     elif inside:
+        # The quoted range runs from b = 1 to b = 0; a planet that only grazes the limb (1 < b < 1 + Rp/R*)
+        # is shorter than that and still allowed, and the message has to say so or it reads as a PASS
+        # outside its own range.
+        graze = (f"; shorter than the {t_min * 24:.2f} h of b = 1 because only part of the planet "
+                 f"crosses the limb (grazing, b up to 1 + Rp/R* = {1 + k:.2f} is allowed)"
+                 if t14_days < t_min else "")
         r.passed(f"T14 = {t14_h:.2f} h is consistent with rho* = "
                  f"{rho_star:.3f} g/cm3 at b = {b_impl:.2f} "
-                 f"(allowed {t_min * 24:.2f}-{t_max * 24:.2f} h); no "
+                 f"(b = 1 to 0 gives {t_min * 24:.2f}-{t_max * 24:.2f} h{graze}); no "
                  f"eccentricity or radius revision required")
     else:
         too_long = t14_days > t_max

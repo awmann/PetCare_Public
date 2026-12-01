@@ -210,6 +210,16 @@ def plot_series(ax, t, f, model=None, gp=None, mask=None, ppm=False,
     return ax
 
 
+def annotate_context(fig, result, what: str) -> None:
+    """Title for a plot that shows data and carries no verdict of its own.
+
+    The sector light curve and the individual transits are drawn by pc_phasecurve because it has the
+    data in hand; stamped with that test's status line they read as if the phase-curve verdict were
+    theirs."""
+    fig.suptitle(f"{result.target.name}  |  {what}\ncontext plot: shows the data, no test verdict",
+                 fontsize=9, color="#444444")
+
+
 def annotate_status(fig, result) -> None:
     """Stamp the status, reason and noise level on a figure.
 

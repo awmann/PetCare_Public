@@ -111,7 +111,11 @@ def _esa_gaia_up() -> bool:
     if _esa_up is None:
         import requests
         try:
-            _esa_up = requests.get(GAIA_ESA_PING, timeout=10).status_code == 200
+            # The body, not just the status: during one outage the archive answered
+            # every URL with HTTP 200 and an HTML maintenance page.
+            resp = requests.get(GAIA_ESA_PING, timeout=10)
+            body = resp.text.lower().replace(" ", "")
+            _esa_up = resp.status_code == 200 and "available>true<" in body
         except Exception:  # noqa: BLE001
             _esa_up = False
     return _esa_up
@@ -460,27 +464,34 @@ def gaia_variability(source_ids) -> dict:
         return {}
     ensure_certificates()
 
-    def _query(chunk):
+    def _rows(adql):
+        """ESA when it answers, else the mirror (same tables)."""
+        if not _esa_gaia_up():
+            return _gaia_mirror(adql)
         from astroquery.gaia import Gaia
-        in_list = ",".join(str(i) for i in chunk)
-        out = {}
         try:
-            t = Gaia.launch_job(
-                f"SELECT source_id, best_class_name, best_class_score "
-                f"FROM gaiadr3.vari_classifier_result "
-                f"WHERE source_id IN ({in_list})").get_results()
-            for row in _to_dicts(t):
+            return _to_dicts(Gaia.launch_job(adql).get_results())
+        except Exception:  # noqa: BLE001 - the mirror is the second try
+            return _gaia_mirror(adql)
+
+    def _query(chunk):
+        in_list = ",".join(str(i) for i in chunk)
+        out, failed = {}, []
+        try:
+            for row in _rows(
+                    f"SELECT source_id, best_class_name, best_class_score "
+                    f"FROM gaiadr3.vari_classifier_result "
+                    f"WHERE source_id IN ({in_list})"):
                 out.setdefault(int(row["source_id"]), {}).update(
                     {"class": row.get("best_class_name"),
                      "class_score": row.get("best_class_score")})
-        except Exception:  # noqa: BLE001 - one table failing is not fatal
-            pass
+        except Exception as exc:  # noqa: BLE001 - one table failing is not fatal
+            failed.append(exc)
         try:
-            t = Gaia.launch_job(
-                f"SELECT source_id, frequency, global_ranking "
-                f"FROM gaiadr3.vari_eclipsing_binary "
-                f"WHERE source_id IN ({in_list})").get_results()
-            for row in _to_dicts(t):
+            for row in _rows(
+                    f"SELECT source_id, frequency, global_ranking "
+                    f"FROM gaiadr3.vari_eclipsing_binary "
+                    f"WHERE source_id IN ({in_list})"):
                 freq = row.get("frequency")
                 out.setdefault(int(row["source_id"]), {}).update(
                     {"eclipsing_binary": True,
@@ -490,8 +501,12 @@ def gaia_variability(source_ids) -> dict:
                      # periodogram finds; both are reported
                      "eb_period_days": (1.0 / freq) if freq else None,
                      "eb_ranking": row.get("global_ranking")})
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            failed.append(exc)
+        if len(failed) == 2:
+            # Both lookups failed: an error, not "no variable here".  Raising keeps the empty answer out
+            # of the cache (an archive outage was once cached as "not variable").
+            raise failed[0]
         return out
 
     merged = {}

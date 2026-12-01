@@ -54,7 +54,7 @@ from ..verdict import EPOCH_AUDIT_OVERRULES
 from . import pc_shapetime as pst
 
 TEST = "epoch_audit"
-VERSION = "0.1.0"
+VERSION = "0.1.1"       # 0.1.1: an epoch whose joint fit sits on a bound gets a typical error, not ~0
 
 #: An epoch counts when this fraction of its in-transit bins has data, in both halves.
 MIN_COVERAGE = 0.8
@@ -254,10 +254,29 @@ def run(ctx: cli.Context) -> Result:
             err = np.sqrt(np.clip(np.diag(np.linalg.inv(H)), 0, None))
             row["joint"] = dict(zip(("depth", "T14", "shift"), map(float, x[:3]))) | \
                 dict(zip(("depth_err", "T14_err", "shift_err"), map(float, err[:3])))
+            # A fit that ends on a bound (no transit in this epoch: depth -> 0) has no curvature to
+            # measure: the finite-difference stencil steps outside the bounds and the "error" comes out
+            # ~1e-17, which then carries the whole weighted mean (TOI-6109 c: mean depth 0 ppm, excess
+            # 4e11).  Such an epoch is kept -- an epoch without a transit is evidence -- with the
+            # error filled in below.
+            on_bound = (x[0] - h[0] <= 0 or x[0] + h[0] >= 0.5 or x[1] - h[1] <= 0.3 * T14
+                        or x[1] + h[1] >= 2.5 * T14 or abs(x[2]) + h[2] >= 0.5 * T14)
+            if on_bound or not np.all(np.isfinite(err[:3])) or not err[0] > 0:
+                row["joint"]["on_bound"] = True
         except Exception as exc:  # noqa: BLE001
             row["joint"] = {"error": repr(exc)}
         rows.append(row)
 
+    # Epochs whose joint fit sat on a bound: the median depth error of the epochs that were measured
+    # (or the white-noise estimate when none was); their T14 and shift carry no information.
+    good_err = [q["joint"]["depth_err"] for q in rows
+                if "depth" in q.get("joint", {}) and not q["joint"].get("on_bound")]
+    fill = float(np.median(good_err)) if good_err else float(white)
+    for q in rows:
+        jt = q.get("joint", {})
+        if jt.get("on_bound"):
+            jt.update(depth_err=fill, T14_err=float("nan"), shift_err=float("nan"))
+    r.metrics["n_epochs_on_bound"] = sum(bool(q.get("joint", {}).get("on_bound")) for q in rows)
     r.metrics["epochs"] = rows
     r.metrics["gp_amplitude_over_depth"] = _f(np.exp(p.gp.values[0]) / max(gx[0], 1e-6))
     oddeven = {}

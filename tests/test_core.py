@@ -870,6 +870,15 @@ def test_t14_retry_seed():
     long = {"status": "PASS", "metrics": {"duration_ratio_observed_over_central": 0.7, "duration_h": 3.5}}
     assert driver.t14_retry_seed({"fit": {"status": "INCONCLUSIVE"}, "duration": long}) is None
     assert driver.t14_retry_seed({"duration": dur}) is None                                  # no fit in this pass
+    # second trigger: the fit converged far short of pc_transitlike's own duration
+    tl = {"status": "PASS", "metrics": {"t14_h": 4.7, "t14_ratio": 1.0}}
+    r = driver.t14_retry_seed({"fit": {"status": "FLAG"}, "duration": dur, "transitlike": tl})
+    assert r and r["seed_t14_h"] == 4.7 and r["kind"]
+    for bad in ({"status": "FAIL", "metrics": tl["metrics"]},                                # not transit-shaped
+                {"status": "PASS", "metrics": {"t14_h": 4.7, "t14_ratio": 1.5}},             # on its upper bound
+                {"status": "PASS", "metrics": {"t14_h": 2.0, "t14_ratio": 1.0}}):            # agrees with the fit
+        assert driver.t14_retry_seed({"fit": {"status": "FLAG"}, "duration": dur, "transitlike": bad}) is None
+    assert driver._fit_delta_logl({"fit": {"metrics": {"delta_logl_vs_no_transit": 5e11}}}) is None
 
 
 def test_driver_reruns_pass_at_retry_duration(tmp_path, monkeypatch):
@@ -925,3 +934,131 @@ def test_result_and_driver_redact(tmp_path):
     r.inconclusive("failed on https://a.b/login?user=me&password=topsecret")
     r.metrics["stderr_tail"] = "url: /signon/login.do?josso_password=topsecret"
     assert "topsecret" not in str(r.to_dict())
+
+
+# --------------------------------------------------------------------------
+# star-level eclipsing-binary rule and gap proximity
+
+def _rec(status, **metrics):
+    return {"status": status, "reason": "r", "metrics": metrics}
+
+
+def test_is_eclipsing_binary_needs_secondary_fail_and_a_primary():
+    from petcare import verdict
+    eb = {"fit": _rec("PASS"), "secondary": _rec("FAIL")}
+    assert verdict.is_eclipsing_binary(eb)
+    assert not verdict.is_eclipsing_binary({"fit": _rec("PASS"), "secondary": _rec("FLAG")})
+    # a signal that another test also fails is not a credible binary
+    assert not verdict.is_eclipsing_binary({"fit": _rec("PASS"), "secondary": _rec("FAIL"), "transitlike": _rec("FAIL")})
+    # eb_host itself does not count, so two binaries on a star do not clear each other
+    assert verdict.is_eclipsing_binary({"fit": _rec("PASS"), "secondary": _rec("FAIL"), "eb_host": _rec("FAIL")})
+    # a "secondary" with no recovered primary condemns nothing
+    assert not verdict.is_eclipsing_binary({"fit": _rec("FAIL"), "secondary": _rec("FAIL")})
+
+
+def test_eb_host_record_fails_siblings_only_when_there_is_a_binary():
+    from petcare import verdict
+    r = verdict.eb_host_record([{"label": 1, "period": 2.5, "t0": 10.0, "reason": "deep secondary"}],
+                               {"period": 5.0, "t0": 11.25})
+    assert r["status"] == "FAIL" and "2.50000 d" in r["reason"]
+    assert abs(r["metrics"]["period_ratio_to_binary"] - 2.0) < 1e-9
+    assert abs(r["metrics"]["t0_phase_in_binary_cycle"] - 0.5) < 1e-9
+    assert verdict.eb_host_record([])["status"] == "PASS"
+    assert verdict.disposition({"fit": _rec("PASS"), "eb_host": r}) == verdict.REFUTED
+
+
+def test_apply_eb_host_across_one_star(tmp_path):
+    import json
+    from petcare import driver
+    def write(name, tic, idx, tests):
+        p = tmp_path / name
+        p.write_text(json.dumps({"target": {"tic": tic}, "candidate": {"index": idx, "period": 1.0 + idx},
+                                 "tests": tests, "tests_run": list(tests)}))
+        return str(p)
+    planet = {"fit": _rec("PASS"), "secondary": _rec("PASS")}
+    a = write("a.json", 1, 0, {"fit": _rec("PASS"), "secondary": _rec("FAIL")})   # the binary
+    b = write("b.json", 1, 1, dict(planet))                                        # same star
+    c = write("c.json", 2, 0, dict(planet))                                        # alone on its star
+    d = write("d.json", 3, 0, dict(planet)); e = write("e.json", 3, 1, dict(planet))  # two, no binary
+    changed = {m["path"] for m in driver.apply_eb_host([a, b, c, d, e])}
+    assert changed == {b, d, e}
+    get = lambda p: json.loads(open(p).read())
+    assert get(b)["tests"]["eb_host"]["status"] == "FAIL" and get(b)["summary"]["disposition"] == "REFUTED"
+    assert "eb_host" not in get(a)["tests"] and "eb_host" not in get(c)["tests"]
+    assert get(d)["tests"]["eb_host"]["status"] == "PASS" and get(d)["summary"]["disposition"] == "SURVIVING"
+
+
+def test_gap_distances_and_signal_share():
+    import numpy as np
+    from petcare.scripts import pc_instrument
+    from petcare import metrics
+    t = np.concatenate([np.arange(0, 10, 0.01), np.arange(12, 20, 0.01)])
+    gaps = pc_instrument._find_gaps(t, 0.2)
+    d = pc_instrument._gap_distances([5.0, 9.9, 11.0, 12.3, 19.95], gaps, t, 0.1)
+    assert np.allclose(d, [49.9, 0.9, 0.0, 3.0, 0.4], atol=0.15)
+    rec = {"tests": {"instrument": {"metrics": {"epochs": {"gap_distance_t14": {"0": 49.9, "1": 0.9, "2": 0.4}}}}}}
+    out = metrics._gap_shares(rec, [0, 1, 2], np.array([1.0, 2.0, 1.0]), 4.0)
+    assert abs(out["gap_signal_share"] - 0.75) < 1e-9
+    assert metrics._gap_shares({"tests": {}}, [0], np.array([1.0]), 1.0) == {}
+
+
+# --------------------------------------------------------------------------
+# pc_secondary 0.4.0: the epochs must agree with each other
+
+def _fake_prepared(dips, period=10.0, dur=0.2, phase=0.4, n_orbits=8, noise_ppm=300.0, seed=1):
+    """A flat 10-minute light curve with a box dip of ``dips[i]`` ppm (or (ppm, shift in durations)) in orbit i."""
+    from types import SimpleNamespace
+    rng = np.random.default_rng(seed)
+    t = np.arange(0.0, n_orbits * period, 600.0 / 86400.0)
+    f = 1.0 + rng.normal(0.0, noise_ppm * 1e-6, t.size)
+    for i, dp in enumerate(dips):
+        dp, shift = dp if isinstance(dp, tuple) else (dp, 0.0)
+        tc = (i + phase) * period + shift * dur
+        f[np.abs(t - tc) < 0.5 * dur] -= dp * 1e-6
+    return SimpleNamespace(t=t, f=f, period=period, t0=0.0), phase, dur
+
+
+def test_secondary_consistency_keeps_a_repeating_eclipse():
+    from petcare.scripts import pc_secondary as S
+    p, phase, dur = _fake_prepared([5000.0] * 8)
+    c = S._epoch_consistency(p, phase, dur)
+    assert c["n_epochs"] == 8 and c["n_good"] == 8 and c["n_bad"] == 0 and c["consistent"]
+
+
+def test_secondary_consistency_rejects_dips_that_come_and_go():
+    from petcare.scripts import pc_secondary as S
+    # two deep dips and nothing in the other six orbits: the mean is large, the event does not repeat
+    p, phase, dur = _fake_prepared([20000.0, 0, 0, 15000.0, 0, 0, 0, 0])
+    c = S._epoch_consistency(p, phase, dur)
+    assert not c["consistent"]
+    # a real eclipse seen in only three orbits is not enough either
+    p, phase, dur = _fake_prepared([5000.0] * 3, n_orbits=3)
+    c = S._epoch_consistency(p, phase, dur)
+    assert c["n_good"] == 3 and not c["consistent"]
+
+
+def test_secondary_consistency_counts_displaced_dips_as_bad():
+    from petcare.scripts import pc_secondary as S
+    p, phase, dur = _fake_prepared([(5000.0, 0.0), (5000.0, 0.9), (5000.0, -0.9), (5000.0, 0.0),
+                                    (5000.0, 0.9), (5000.0, 0.0), (5000.0, -0.9), (5000.0, 0.0)])
+    c = S._epoch_consistency(p, phase, dur)
+    assert c["n_bad"] >= 3 and not c["consistent"]
+
+
+def test_injected_mode_never_runs_what_an_injection_cannot_reach():
+    from petcare import driver
+    from petcare.scripts import petcare as cli_main
+    every = driver.DriverOptions(tiers=(0, 1, 2, 3), injected=True).selected()
+    assert not set(every) & set(driver.INJECTED_SKIP)
+    # the light-curve tests and the stellar parameters are untouched
+    plain = driver.DriverOptions(tiers=(0, 1)).selected()
+    assert every == [n for n in plain if n not in driver.INJECTED_SKIP]
+    assert {"stellar", "fit", "jointgp", "interp", "transitlike", "epoch_audit"} <= set(every)
+    # asking for one by name does not bring it back
+    assert driver.DriverOptions(only=("centroid", "fit"), injected=True).selected() == ["fit"]
+    # every skipped name is a real test, and none of them is a light-curve (tier 1) test
+    assert all(driver.TEST_BY_NAME[n][1] != 1 for n in driver.INJECTED_SKIP)
+    args = cli_main.build_parser().parse_args(["--tic", "1", "--injected_planet"])
+    assert args.injected and not cli_main.build_parser().parse_args(["--tic", "1"]).injected
+    assert driver.summary_row({"injected": {"skipped": []}})["injected"] is True
+    assert driver.summary_row({})["injected"] is False

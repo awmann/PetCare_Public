@@ -34,11 +34,14 @@ Neither planet is refuted by any test; both come out `SURVIVING` in `summary.csv
 | | planet c | planet b |
 |---|---|---|
 | fit | PASS, 913 ppm, GP | PASS, 4001 ppm, GP |
-| PASS / FLAG / INCONCLUSIVE / FAIL | 17 / 3 / 2 / 0 | 16 / 5 / 1 / 0 |
+| PASS / FLAG / INCONCLUSIVE / FAIL | 18 / 3 / 2 / 0 | 17 / 5 / 1 / 0 |
 
 Each planet's row in `candidates.csv` masks the other, because the table lists both.
 One INCONCLUSIVE on each is `epoch_audit`, which runs only to overrule a FAIL from
 `depths`, `odd_even` or `shapetime`; none failed.
+
+(The count includes `eb_host`, a PASS here: it checks that no other signal on the star is an
+eclipsing binary by its secondary eclipse, and exists only when a star has several candidates in the run.)
 
 **A FLAG asks you to look; it isn't a verdict.** Planet b, a confirmed planet, has five
 of them. That is what vetting looks like on a star this active. Worth reading for c:

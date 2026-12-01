@@ -46,7 +46,7 @@ from ..plotting import (C_ALT, C_BAD, C_BINNED, C_MODEL, C_OK, annotate_status,
 from ..result import Result
 
 TEST = "secondary"
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 #: Significance at which a dip away from the transit is worth a human's time.
 #: PROVISIONAL: 4 sigma on a phase scan of a few hundred trials expects ~0.01
@@ -100,6 +100,32 @@ NARROW_EPOCH_MEDIAN_FRAC = 0.5
 #: it is a FLAG.  Injected planets failed: 16 of 120 -> 1 at 40-60 d, 2 of 300 -> 1 at 1-30 d.
 #: Main-table fails kept: 90% below 5 d, 11% at 30-45 d (secproto/, 948 measured).
 FULL_WITHOUT_DEEPEST_FRAC = 0.5
+
+#: ...and the epochs must agree with each other (0.4.0): an eclipsing binary always has
+#: its secondary at the same phase and a comparable depth, while a dipper's dips are random.  The checks above are about the *mean*: a disc-bearing star that dips at
+#: random passes them whenever a few deep dips land near one of several hundred trial phases.  An
+#: eclipse is the same event every orbit.  Each epoch that covers the phase (CONSIST_MIN_COVER of the
+#: window sampled) is therefore put in one of three classes:
+#:
+#: * good: a dip of at least 3 sigma, within a factor CONSIST_DEPTH_FACTOR of the median epoch depth,
+#:   and -- when it is clear enough to locate (CONSIST_SHIFT_SNR) -- centred within CONSIST_MAX_SHIFT
+#:   durations of the phase;
+#: * bad: no dip there (2 sigma below median / factor), a dip more than the factor deeper than the
+#:   median at 2 sigma, or a clear dip displaced in the window;
+#: * too noisy to say, which counts for neither side.
+#:
+#: A FAIL needs CONSIST_MIN_GOOD good epochs and CONSIST_MIN_FRAC of the informative ones good;
+#: otherwise the detection is a FLAG.  This check can only turn a FAIL into a FLAG.
+#: Measured on 118 secondary-only signals judged by eye (secproto/consist_20261130): kept 33 of 35
+#: clear binaries and 17 of 21 probable ones, 2 of 31 not-convincing ones, and 0 of 27 injected
+#: planets with a >= 6 sigma, >= 2000 ppm scan peak.  The two clear binaries lost are deep eclipses
+#: with fewer than four well-covered epochs.  PROVISIONAL: the thresholds were chosen on that set.
+CONSIST_MIN_GOOD = 4
+CONSIST_MIN_FRAC = 0.7
+CONSIST_DEPTH_FACTOR = 3.0
+CONSIST_MAX_SHIFT = 0.5
+CONSIST_SHIFT_SNR = 5.0
+CONSIST_MIN_COVER = 0.6
 
 #: Epochs a trial phase needs before its depth is a measurement.  A real
 #: eclipse repeats; below this there is no way to tell one from a single bad
@@ -404,7 +430,9 @@ def run(ctx: cli.Context) -> Result:
             full_rep_note = f"the per-epoch check failed ({exc!r})"
 
     narrow_note = ""
+    v_frac = 1.0     # width of the box the verdict is about, as a fraction of the transit duration
     if ok and narrow is not None and narrow["best_z"] > best_z:
+        v_frac = float(narrow["frac"])
         # The verdict below is then about the narrow-box detection; the full-width numbers
         # stay in the metrics above.
         best_phase, best_depth, best_z = narrow["best_phase"], narrow["best_depth"], narrow["best_z"]
@@ -415,6 +443,22 @@ def run(ctx: cli.Context) -> Result:
                        f"{S['best_z']:.1f} sigma, the neighbouring widths see it at the same phase, "
                        f"and {narrow_epochs[0]} of {narrow_epochs[1]} epochs dip there.")
         limit_note += narrow_note
+
+    # ---- do the epochs agree with each other? ------------------------------
+    consistent, consist_note = None, ""
+    if ok and np.isfinite(best_z) and best_z >= SECONDARY_STRONG_SIGMA and best_depth > 0:
+        try:
+            cs = _epoch_consistency(p, best_phase, full_dur * v_frac, exclude,
+                                    bin_days=float(getattr(a, "bin", 600.0)) / 86400.0)
+            consistent = bool(cs["consistent"])
+            r.metrics["epoch_consistency"] = cs
+            consist_note = (f"of {cs['n_epochs']} epoch(s) covering that phase, {cs['n_good']} show a dip of "
+                            f"comparable depth in place, {cs['n_bad']} do not ({cs['n_absent']} no dip, "
+                            f"{cs['n_too_deep']} far deeper, {cs['n_displaced']} displaced) and "
+                            f"{cs['n_too_noisy']} are too noisy to say")
+        except Exception as exc:  # noqa: BLE001 -- without the check the detection cannot refute
+            consistent = False
+            consist_note = f"the epoch-consistency check failed ({exc!r})"
 
     if not ok:
         r.inconclusive("self-check failed: " + r.self_check["detail"])
@@ -460,6 +504,14 @@ def run(ctx: cli.Context) -> Result:
                    f"{NARROW_EPOCH_MEDIAN_FRAC:g} of the depth and {FULL_WITHOUT_DEEPEST_FRAC:g} of it "
                    f"left without the deepest one; with fewer, one bad epoch at one of "
                    f"{n_phase} trial phases makes this. {limit_note}")
+        elif best_depth >= SECONDARY_FAIL_DEPTH_PPM and not consistent:
+            r.flag(f"secondary eclipse {where}: {best_depth:.0f} ppm "
+                   f"({best_depth / 1e4:.2f}%) at {best_z:.1f} sigma, too deep for a planet -- "
+                   f"but the epochs do not agree with each other: {consist_note}. An eclipse is the "
+                   f"same event every orbit; a refutation needs {CONSIST_MIN_GOOD} such epochs and "
+                   f"{CONSIST_MIN_FRAC:.0%} of the informative ones. Dips that come and go, or move, "
+                   f"are what a star that dips at random gives at one of {n_phase} trial phases. "
+                   f"{limit_note}")
         elif best_depth >= SECONDARY_FAIL_DEPTH_PPM:
             r.fail(f"secondary eclipse {where}: {best_depth:.0f} ppm "
                    f"({best_depth / 1e4:.2f}%) at {best_z:.1f} sigma. No "
@@ -468,7 +520,7 @@ def run(ctx: cli.Context) -> Result:
                    f"a self-luminous young giant at 3000 K stays under "
                    f"{SECONDARY_FAIL_DEPTH_PPM:.0f}. Not a planet: an "
                    f"eclipsing stellar companion, or a dip in the star's own "
-                   f"light that repeats at this phase. {limit_note}")
+                   f"light that repeats at this phase. Epochs: {consist_note}. {limit_note}")
         else:
             r.flag(f"secondary eclipse {where}: {best_depth:.0f} ppm at "
                    f"{best_z:.1f} sigma -- significant, but shallow enough "
@@ -714,6 +766,93 @@ def _epoch_residuals(p, phase, half, base_lo, base_hi, exclude=None, poly_order=
     if not xs:
         return np.array([]), np.array([]), []
     return np.concatenate(xs), np.concatenate(rs), eps
+
+
+def _epoch_consistency(p, phase, dur, exclude=None, bin_days=600.0 / 86400.0, poly_order=2):
+    """Is the dip at ``phase`` the same event in every epoch?  See CONSIST_MIN_GOOD.
+
+    Per epoch: the depth and its error exactly as ``_epoch_residuals`` measures them, and where
+    in the window the dip actually sits -- a box of the scan's width slid over +-1.25 durations
+    against a straight line fitted to the far wings (>= 1.5 durations) only, so that a displaced
+    dip is not absorbed by the baseline.  Returns the counts, the per-epoch table and the verdict.
+    """
+    t, f, P = p.t, p.f, p.period
+    half, base_lo, win = 0.5 * 0.8 * dur, 0.75 * dur, 3.0 * dur          # days
+    tc = p.t0 + phase * P
+    d = ((t - tc + 0.5 * P) % P) - 0.5 * P
+    ep = np.round((t - tc) / P).astype(int)
+    keep = np.ones(t.size, bool) if exclude is None else ~np.asarray(exclude, bool)
+    rows = []
+    for e in np.unique(ep[np.abs(d) < win]):
+        m = (ep == e) & (np.abs(d) < win) & keep
+        if m.sum() < 12:
+            continue
+        x, y = d[m], f[m]
+        inb = np.abs(x) < half
+        out = np.abs(x) >= base_lo
+        if inb.sum() < 3 or out.sum() < 8:
+            continue
+        try:
+            c = np.polyfit(x[out], y[out], poly_order)
+        except (np.linalg.LinAlgError, ValueError):
+            continue
+        res = (y - np.polyval(c, x)) * 1e6
+        depth = float(-np.mean(res[inb]))
+        err = float(np.std(res[out]) / np.sqrt(inb.sum()))
+        shift = None
+        far = np.abs(x) >= 1.5 * dur
+        if far.sum() >= 8:
+            try:
+                r2 = (y - np.polyval(np.polyfit(x[far], y[far], 1), x)) * 1e6
+                best = None
+                for s in np.linspace(-1.25 * dur, 1.25 * dur, 51):
+                    b = np.abs(x - s) < half
+                    if b.sum() < max(3, 0.6 * inb.sum()):
+                        continue
+                    dd = float(-np.mean(r2[b]))
+                    if best is None or dd > best[1]:
+                        best = (float(s), dd)
+                if best:
+                    shift = best[0] / dur
+            except (np.linalg.LinAlgError, ValueError):
+                pass
+        cover = float((np.abs(x) < 1.5 * dur).sum() * bin_days / (3.0 * dur))
+        rows.append((float(tc + e * P), depth, err, shift, cover))
+    use = [w for w in rows if w[4] >= CONSIST_MIN_COVER]
+    out = {"n_epochs": len(use), "n_epochs_low_coverage": len(rows) - len(use), "n_good": 0, "n_bad": 0,
+           "n_too_noisy": 0, "n_absent": 0, "n_too_deep": 0, "n_displaced": 0, "median_epoch_depth_ppm": None,
+           "good_fraction": None, "consistent": False, "width_h": float(dur * 24.0),
+           "thresholds": {"min_good": CONSIST_MIN_GOOD, "min_fraction": CONSIST_MIN_FRAC,
+                          "depth_factor": CONSIST_DEPTH_FACTOR, "max_shift_durations": CONSIST_MAX_SHIFT,
+                          "shift_snr": CONSIST_SHIFT_SNR, "min_coverage": CONSIST_MIN_COVER},
+           "epochs": []}
+    if not use:
+        return out
+    dp = np.array([w[1] for w in use], float)
+    er = np.array([w[2] for w in use], float)
+    sh = np.array([np.nan if w[3] is None else w[3] for w in use], float)
+    med = float(np.median(dp))
+    out["median_epoch_depth_ppm"] = med
+    if med <= 0:
+        absent = np.ones(dp.size, bool)
+        deep = displaced = good = np.zeros(dp.size, bool)
+    else:
+        present = (dp >= 3.0 * er) & (dp >= med / CONSIST_DEPTH_FACTOR)
+        absent = dp + 2.0 * er < med / CONSIST_DEPTH_FACTOR
+        deep = dp - 2.0 * er > CONSIST_DEPTH_FACTOR * med
+        displaced = present & ~deep & (dp >= CONSIST_SHIFT_SNR * er) & (np.abs(sh) > CONSIST_MAX_SHIFT)
+        good = present & ~deep & ~displaced
+    bad = absent | deep | displaced
+    n_good, n_bad = int(good.sum()), int(bad.sum())
+    out.update(n_good=n_good, n_bad=n_bad, n_too_noisy=int((~good & ~bad).sum()), n_absent=int(absent.sum()),
+               n_too_deep=int(deep.sum()), n_displaced=int(displaced.sum()),
+               good_fraction=(n_good / (n_good + n_bad) if n_good + n_bad else None),
+               consistent=bool(n_good >= CONSIST_MIN_GOOD and n_good / (n_good + n_bad) >= CONSIST_MIN_FRAC))
+    for w, g, b in list(zip(use, good, bad))[:60]:
+        out["epochs"].append({"tc_btjd": w[0], "depth_ppm": _f(w[1]), "err_ppm": _f(w[2]),
+                              "shift_durations": _f(w[3]), "coverage": _f(w[4]),
+                              "class": "good" if g else "bad" if b else "too noisy"})
+    return out
 
 
 def _plot(ctx, r, p, phases, depths, z, sigma, guard, harm, show=None, full_dur=None,

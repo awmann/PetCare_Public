@@ -226,7 +226,12 @@ def run(ctx: cli.Context) -> Result:
                f"{table} ppm (p = {p_value:.1e}). Probably differing dilution "
                f"corrections rather than a real disagreement.")
     else:
-        r.passed(f"all {len(measurements)} extractions agree: {table} ppm, "
+        # "agree" means within the errors.  When the errors are large the depths can differ by a factor
+        # and still pass, and the line has to say that or it reads as wrong.
+        how = (f"all {len(measurements)} extractions agree" if not np.isfinite(spread) or spread <= DISAGREE_FRACTION
+               else f"the {len(measurements)} extractions are consistent only within their large errors "
+                    f"(the depths spread by {spread:.0%}; this is not a confirmation)")
+        r.passed(f"{how}: {table} ppm, "
                  f"weighted mean {mean:.0f} +/- {mean_err:.0f} ppm "
                  f"(chi2 = {chi2:.1f}/{dof}, p = {p_value:.2f})"
                  + (" -- including an independent mission"

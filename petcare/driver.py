@@ -35,7 +35,8 @@ from . import cli
 from . import metrics as vetting_metrics
 from .redact import redact
 from .result import Status, utc_now
-from .verdict import disposition, effective_statuses
+from .verdict import (EB_HOST, disposition, eb_host_record, effective_statuses,
+                      is_eclipsing_binary)
 
 #: Every test, with its tier and whether it consumes ``pc_fit``'s output.
 #: Tier 0 is catalogue-only, 1 is light-curve-only, 2 needs pixels, 3 hits
@@ -75,6 +76,18 @@ TESTS = [
 
 TEST_BY_NAME = {name: (mod, tier, uses_fit) for name, mod, tier, uses_fit in TESTS}
 
+#: Injection-recovery runs (``--injected_planet``).  A transit injected into
+#: a light curve exists nowhere else: the pixels do not hold it, and Gaia, ExoFOP and the
+#: archives know nothing of it.  These tests would return the host star's own answer for
+#: every injection on it (and query the same catalogues each time), so the mode never runs
+#: them, whatever ``--tiers`` or ``--only`` ask for.  What is left measures the recovery of
+#: the light-curve tests only; the skipped tests can reject real planets too (a crowded
+#: field), and injections cannot measure that.
+INJECTED_SKIP = ("astrometry", "neighbours", "followup",
+                 "centroid", "pixels", "archival", "crossmatch")
+INJECTED_WHY = ("an injected transit is in the light curve only: tests of the pixels, the "
+                "catalogues and the archives cannot respond to it and were not run")
+
 #: Duration retry.  A box
 #: search's duration is biased short on active stars (its local window eats the transit
 #: wings), and when pc_fit cannot converge every duration-dependent test is then judged on
@@ -86,6 +99,8 @@ TEST_BY_NAME = {name: (mod, tier, uses_fit) for name, mod, tier, uses_fit in TES
 #: candidates (2 gained no FAIL; the rest stayed refuted).
 T14_RETRY_RATIO_MAX = 0.6
 T14_RETRY_SEED_FRAC = 0.8
+#: pc_transitlike durations above this multiple of the central crossing are not trusted as a seed.
+SHAPE_T14_RATIO_MAX = 1.25
 
 
 def t14_retry_seed(records: dict) -> dict | None:
@@ -93,11 +108,38 @@ def t14_retry_seed(records: dict) -> dict | None:
     fit, dur = records.get("fit") or {}, records.get("duration") or {}
     m = dur.get("metrics") or {}
     ratio, t14 = m.get("duration_ratio_observed_over_central"), m.get("duration_h")
-    if not fit or fit.get("status") in (Status.PASS, Status.FLAG) or not ratio or not t14 \
-            or ratio >= T14_RETRY_RATIO_MAX:
+    if not fit or not ratio or not t14 or ratio >= T14_RETRY_RATIO_MAX:
         return None
+    if fit.get("status") in (Status.PASS, Status.FLAG):
+        # Second trigger: the fit converged, but on a transit under
+        # T14_RETRY_RATIO_MAX of both the central crossing and the duration pc_transitlike measures
+        # independently on the raw flux, and pc_transitlike passes without sitting near its own upper
+        # duration bound.  pc_fit keeps the basin its seed starts in: V1298 Tau c (search seed 1.96 h)
+        # settled at 2.17 h on one reduction and 4.8 h on another, and at 2.17 h pc_interp and pc_flares
+        # judged half a transit.  The pass is run again from pc_transitlike's duration and kept only if
+        # its fit shows the transit more strongly (run_candidate); a blunt re-seed of every short fit
+        # ran away to wide "transits" that absorb variability.  On 60 short-duration candidates it
+        # fired on 7, was kept on 3 and changed 1 verdict.
+        tl = records.get("transitlike") or {}
+        tm = tl.get("metrics") or {}
+        t_shape, r_shape = tm.get("t14_h"), tm.get("t14_ratio")
+        if tl.get("status") != Status.PASS or not t_shape or not r_shape or r_shape > SHAPE_T14_RATIO_MAX \
+                or float(t14) >= T14_RETRY_RATIO_MAX * float(t_shape):
+            return None
+        return {"input_t14_h": float(t14), "ratio_to_central": float(ratio), "seed_t14_h": float(t_shape),
+                "kind": "fit converged short of pc_transitlike's duration"}
     return {"input_t14_h": float(t14), "ratio_to_central": float(ratio),
             "seed_t14_h": T14_RETRY_SEED_FRAC * float(t14) / float(ratio)}
+
+
+def _fit_delta_logl(records: dict):
+    """pc_fit's delta lnL against no transit, or None when it is missing or not a usable number."""
+    v = ((records.get("fit") or {}).get("metrics") or {}).get("delta_logl_vs_no_transit")
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if abs(v) < 1e8 else None      # a collapsed-error fit reports ~5e11
 
 
 @dataclass
@@ -115,6 +157,7 @@ class DriverOptions:
     no_plot: bool = False
     quiet: bool = False
     t14_retry: bool = True
+    injected: bool = False                      # injection-recovery mode: see INJECTED_SKIP
     extra: dict = field(default_factory=dict)   # {test_name: [cli tokens]}
 
     def selected(self) -> list:
@@ -128,6 +171,8 @@ class DriverOptions:
                     names.append(n)
             names = [n for n, *_ in TESTS if n in names]
         names = [n for n in names if n not in self.skip]
+        if self.injected:
+            names = [n for n in names if n not in INJECTED_SKIP]
 
         # A test that reads the fit has to run after it, whatever tier it is
         # in.  pc_neighbours is tier 0 and needs the depth: run in catalogue
@@ -173,14 +218,33 @@ def run_candidate(target: dict, candidate: dict, opts: DriverOptions) -> dict:
     if opts.t14_retry and "fit" in selected and "duration" in selected:
         retry = t14_retry_seed(records)
         if retry:
+            shape = bool(retry.get("kind"))
+            why = ("the fit converged short of pc_transitlike's duration" if shape else "the fit did not converge")
             retry["note"] = (f"input T14 {retry['input_t14_h']:.2f} h is {retry['ratio_to_central']:.2f} of the "
-                             f"central-transit duration and the fit did not converge; this pass was run again "
+                             f"central-transit duration and {why}; this pass was run again "
                              f"at {retry['seed_t14_h']:.2f} h and that run is the one recorded")
             retry["first_pass"] = {n: r.get("status") for n, r in records.items()}
             if not opts.quiet:
                 print(f"    duration retry: {retry['note']}")
+            first_candidate, first_dl = candidate, _fit_delta_logl(records)
             candidate = dict(candidate, duration=float(retry["seed_t14_h"]))
             records, order = _run_pass(selected, target, candidate, opts)
+            if shape:
+                # The first fit converged, so the retry is kept only if its fit shows the transit more
+                # strongly; otherwise the first pass is run again so the files on disk are its own.
+                new_dl = _fit_delta_logl(records)
+                retry["first_delta_logl"], retry["retry_delta_logl"] = first_dl, new_dl
+                ok = ((records.get("fit") or {}).get("status") in (Status.PASS, Status.FLAG)
+                      and new_dl is not None and first_dl is not None and new_dl > first_dl)
+                if not ok:
+                    retry["tried_seed_t14_h"] = retry.pop("seed_t14_h")
+                    retry["kept"] = "first pass"
+                    retry["note"] = (f"a retry at pc_transitlike's {retry['tried_seed_t14_h']:.2f} h gave a weaker "
+                                     f"fit (delta lnL {new_dl} against {first_dl}); the first pass is the one recorded")
+                    candidate = first_candidate
+                    records, order = _run_pass(selected, target, candidate, opts)
+                else:
+                    retry["kept"] = "retry"
 
     merged = {
         "schema": "petcare-merged/1.0",
@@ -196,6 +260,8 @@ def run_candidate(target: dict, candidate: dict, opts: DriverOptions) -> dict:
     }
     if retry:
         merged["t14_retry"] = retry
+    if opts.injected:
+        merged["injected"] = {"skipped": list(INJECTED_SKIP), "why": INJECTED_WHY}
 
     outdir.mkdir(parents=True, exist_ok=True)
     # Merge into the previous record rather than replacing it.  The intended
@@ -213,6 +279,8 @@ def run_candidate(target: dict, candidate: dict, opts: DriverOptions) -> dict:
             merged["human"] = old["human"]
         kept = {k: v for k, v in (old.get("tests") or {}).items()
                 if k not in records}
+        if opts.injected:    # an earlier, ordinary run of this folder must not lend its answers
+            kept = {k: v for k, v in kept.items() if k not in INJECTED_SKIP}
         if kept:
             merged["tests"] = {**kept, **records}
             merged["tests_run"] = ([n for n, *_ in TESTS
@@ -347,6 +415,52 @@ def summarise(records: dict) -> dict:
     }
 
 
+def apply_eb_host(paths: list) -> list:
+    """The star-level rule, after every candidate of a run has its record.
+
+    ``paths`` are the merged records just written.  For each star with more
+    than one candidate in the run, every candidate that is not itself an
+    eclipsing binary gets an ``eb_host`` record (FAIL if another signal on the
+    star is one, PASS if not), its summary is recomputed and its file
+    rewritten.  Returns the re-read merged records of the files it changed.
+    """
+    stars = {}
+    for path in paths:
+        try:
+            m = json.loads(Path(path).read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        tic = (m.get("target") or {}).get("tic")
+        if tic is not None:
+            stars.setdefault(str(tic), []).append((Path(path), m))
+    changed = []
+    for group in stars.values():
+        if len(group) < 2:
+            continue
+        ebs = {}
+        for path, m in group:
+            tests = m.get("tests") or {}
+            if is_eclipsing_binary({k: v for k, v in tests.items() if k != EB_HOST}):
+                c = m.get("candidate") or {}
+                ebs[path] = {"label": c.get("index") or 0, "period": c.get("period"), "t0": c.get("t0"),
+                             "reason": (tests.get("secondary") or {}).get("reason")}
+        for path, m in group:
+            tests = m.setdefault("tests", {})
+            if path in ebs:
+                if tests.pop(EB_HOST, None) is None:
+                    continue
+            else:
+                tests[EB_HOST] = eb_host_record([b for q, b in ebs.items() if q != path],
+                                                m.get("candidate"))
+            m["summary"] = summarise(tests)
+            if EB_HOST in tests and EB_HOST not in (m.get("tests_run") or []):
+                m.setdefault("tests_run", []).append(EB_HOST)
+            path.write_text(json.dumps(redact(m), indent=2, allow_nan=False, default=str))
+            m["path"] = str(path)
+            changed.append(m)
+    return changed
+
+
 def summary_row(merged: dict) -> dict:
     """One flat row per candidate, for the cross-target summary table."""
     t, c = merged.get("target", {}), merged.get("candidate", {})
@@ -369,6 +483,7 @@ def summary_row(merged: dict) -> dict:
     s = merged.get("summary", {})
     row["disposition"] = s.get("disposition")
     row["t14_retry_h"] = (merged.get("t14_retry") or {}).get("seed_t14_h")
+    row["injected"] = bool(merged.get("injected"))
     row["n_fail"] = s.get("counts", {}).get(Status.FAIL, 0)
     row["n_flag"] = s.get("counts", {}).get(Status.FLAG, 0)
     row["n_inconclusive"] = s.get("counts", {}).get(Status.INCONCLUSIVE, 0)

@@ -40,7 +40,7 @@ from ..plotting import (C_BAD, C_BINNED, C_MODEL, C_OK, annotate_status,
 from ..result import Result
 
 TEST = "instrument"
-VERSION = "0.1.0"
+VERSION = "0.1.1"   # 0.1.1: per-epoch distance to the nearest gap (reported only)
 
 #: The TESS spacecraft orbit in days, and the nominal sector length.
 TESS_ORBIT_DAYS = 13.7
@@ -128,6 +128,16 @@ def run(ctx: cli.Context) -> Result:
         "n_with_internal_gap": len(holed),
         "epochs_near_gap": [c.epoch for c in near_gap],
     }
+    # Distance from each transit centre to the nearest break in the data (a gap longer than
+    # gap_days, or the first/last cadence), in transit durations; 0 inside a gap.  Reported
+    # only: the variability model is least constrained beside a gap, and a dip that exists
+    # only there is what an eye vetter rejects (a measure, not a verdict).
+    dist = _gap_distances([c.t_center for c in usable], gaps, lc.t, dur)
+    r.metrics["epochs"]["gap_distance_t14"] = {str(c.epoch): _f(d) for c, d in zip(usable, dist)}
+    if len(dist):
+        r.metrics["epochs"]["gap_distance_median_t14"] = _f(np.median(dist))
+        r.metrics["epochs"]["gap_distance_min_t14"] = _f(np.min(dist))
+        r.metrics["epochs"]["frac_within_2t14_of_a_gap"] = _f(np.mean(dist < 2.0))
 
     # ---- 3. depth across sectors, cameras and CCDs ------------------------
     by_detector = {"status": "not run", "reason": "no duration/ephemeris"}
@@ -204,6 +214,26 @@ def run(ctx: cli.Context) -> Result:
 
 
 # --------------------------------------------------------------------------
+
+
+def _gap_distances(centers, gaps, t, dur: float):
+    """Time from each centre to the nearest edge of the data, in units of ``dur``.
+
+    Edges are both ends of every gap and the first and last cadence.  A centre
+    inside a gap is at distance 0.
+    """
+    centers = np.asarray(centers, float)
+    t = np.asarray(t, float)
+    if centers.size == 0 or t.size == 0 or not dur or not np.isfinite(dur) or dur <= 0:
+        return np.array([])
+    edges = np.array([float(np.nanmin(t)), float(np.nanmax(t))] + [e for g in gaps for e in g])
+    d = np.min(np.abs(centers[:, None] - edges[None, :]), axis=1)
+    inside = np.zeros(centers.size, bool)
+    for g0, g1 in gaps:
+        inside |= (centers > g0) & (centers < g1)
+    inside |= (centers < edges[0]) | (centers > edges[1])
+    d[inside] = 0.0
+    return d / dur
 
 
 def _find_gaps(t, min_days: float):

@@ -21,7 +21,7 @@ the harmonic at 0.708 d, and taking the median across sectors stops it deciding 
 | | planet b | planet c |
 |---|---|---|
 | fit | PASS, 5432 ppm | PASS, 3103 ppm |
-| PASS / FLAG / INCONCLUSIVE / FAIL | 15 / 6 / 1 / 0 | 16 / 4 / 2 / 0 |
+| PASS / FLAG / INCONCLUSIVE / FAIL | 16 / 6 / 1 / 0 | 17 / 4 / 2 / 0 |
 | joint GP, above the null phases | FLAG, 40 sigma | PASS, 9.6 sigma |
 | `interp` | PASS | FLAG |
 

@@ -100,6 +100,11 @@ which writes a plot and a JSON per test under `out/<target>/`, a merged
 `summary.csv` with every status, reason and metric (`m_*` columns). The plots are
 what to read; the metrics are for sorting and cutting.
 
+**Injected planets.** To vet transits you injected into a light curve (an
+injection-recovery test), add `--injected_planet`. It skips the tests that cannot see an
+injection: the pixel tests, the Gaia lookups and the archives. See
+[docs/batch_runs.md](docs/batch_runs.md#injection-recovery-runs).
+
 See [`Notebooks/`](Notebooks/) for worked examples with plots, and
 [`examples/`](examples/) for three complete runs with their data: DS Tuc A
 ([`ds_tuc`](examples/ds_tuc/README.md), a shallow planet on an active star),
@@ -239,6 +244,20 @@ retry:
   (`t14_retry`), and later passes (tier 2, `--only`) start from the same
   duration. `--no-t14-retry` switches it off.
 
+- *Injection-recovery mode* (`--injected_planet`). A transit injected into a
+  light curve is in the light curve only: the pixels do not hold it, and
+  Gaia, ExoFOP and the archives know nothing of it. With this flag the driver
+  never runs `pc-centroid`, `pc-pixels`, `pc-astrometry`,
+  `pc-neighbours`, `pc-followup`, `pc-archival` or `pc-crossmatch`, whatever
+  `--tiers` or `--only` ask for; the stellar parameters and every light-curve
+  test run as usual. The merged record lists what was skipped (`injected`),
+  and results of those tests left in the folder by an ordinary run are not
+  carried into it. Once the star's parameters are cached (or come from
+  `--catalog`) a run in this mode makes no network request. The recovery rate
+  it gives is that of the light-curve tests alone: the skipped tests can
+  reject real planets too, in a crowded field for example, and injections do
+  not measure that.
+
 **2. `pc-fit` makes the input; it is not a test.** It produces the ephemeris,
 depth, duration and geometry that the later tests use. Its status says whether
 the fit is a measurement. It never refutes anything.
@@ -296,6 +315,15 @@ fit's own P and t0 agree with the input ephemeris to 0.01 in phase across
 the data span and their own phase error is below 0.01. This holds even if
 the fit as a whole was INCONCLUSIVE. Otherwise a deep secondary is a FLAG.
 
+A FAIL also needs the eclipse to be the same event in every orbit (0.4.0).
+Each epoch that covers the phase is classed as good (a dip of at least
+3 sigma, within a factor 3 of the median epoch depth, centered within half
+a duration), bad (no dip, a dip more than 3 times deeper, or a displaced
+dip) or too noisy to say. A FAIL needs 4 good epochs and 70% of the
+informative epochs good; otherwise the detection is a FLAG. A star that
+dips at random gives deep dips at one of several hundred trial phases, but
+not the same dip each time.
+
 **5. One test overrules others** (`petcare/verdict.py`). If `pc-epochaudit`
 passes, a FAIL from `pc-depths`, `pc-shapetime` or `pc-oddeven` counts as a
 FLAG. If the audit finds odd and even depths consistent, a FAIL from
@@ -310,6 +338,23 @@ The same module gives the one-word **disposition** in the merged summary
   FLAG and `pc-phasecurve` found no sharp dip, so passes from the other tests
   mean nothing.
 - `SURVIVING`: everything else.
+
+One rule looks across a star's candidates (`eb_host`, written by
+`driver.apply_eb_host` after the last candidate of a run). If one signal on a
+star is an eclipsing binary by its secondary eclipse (`pc-secondary` is its
+only FAIL and its primary was recovered), every other signal on that star gets an `eb_host` FAIL
+and is `REFUTED`: the alternatives are a blend of the same binary or a
+circumbinary planet, and neither is a target of this search. The record also
+gives the period ratio to the binary and where the candidate's transits fall
+in the binary's cycle. Stars with
+several candidates and no binary get an `eb_host` PASS. The rule needs the
+star's candidates in the same run; a candidate run on its own keeps whatever
+`eb_host` record it had.
+
+`pc-instrument` also reports how far each transit sits from the nearest break
+in the data, in transit durations (`epochs.gap_distance_t14`), and the vetting
+metrics give the share of the detection that sits within two durations of a
+break (`ve_gap_signal_share`). These are measures only; no verdict uses them.
 
 **6. Every light-curve test leaves a plot.** A test that stops before drawing
 its own figure still gets one (`plotting.fallback_plot`, called from

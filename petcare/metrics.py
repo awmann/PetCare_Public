@@ -18,7 +18,7 @@ import math
 
 import numpy as np
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"   # 0.2.1: gap-proximity metrics
 
 #: Free parameters of the transit model, for the BIC (t0, P, Rp/R*, a/R*, b).
 N_TRANSIT_PARAMS = 5
@@ -109,6 +109,31 @@ def flare_proximity(rec, epochs: list, t14_days: float | None) -> dict:
             "flare_list_truncated": bool(_m(rec, "flares", "flare_intervals_truncated"))}
 
 
+#: An epoch is "beside a gap" when its centre is within this many transit durations of a break
+#: in the data.  Reported, not cut on.
+GAP_NEAR_T14 = 2.0
+
+
+def _gap_shares(rec, ep, pos, tot) -> dict:
+    """How much of the detection sits beside a gap (pc_instrument >= 0.1.1 per-epoch distances).
+
+    ``gap_signal_share``: share of the matched-filter statistic from transits within
+    GAP_NEAR_T14 durations of a break in the data.  ``gap_distance_signal_weighted_t14``: the
+    signal-weighted mean distance to the nearest break, each transit capped at 10 durations
+    so that a few far-away transits do not hide the ones at an edge.
+    """
+    gd = _m(rec, "instrument", "epochs", "gap_distance_t14")
+    if not gd or tot <= 0:
+        return {}
+    d = np.array([_f(gd.get(str(e))) if gd.get(str(e)) is not None else np.nan for e in ep], dtype=float)
+    ok = np.isfinite(d)
+    if not ok.any() or pos[ok].sum() <= 0:
+        return {}
+    return {"gap_signal_share": float(pos[ok & (d < GAP_NEAR_T14)].sum() / pos[ok].sum()),
+            "gap_distance_signal_weighted_t14": float(np.sum(np.minimum(d[ok], 10.0) * pos[ok]) / pos[ok].sum()),
+            "n_epochs_with_gap_distance": int(ok.sum())}
+
+
 #: An epoch counts as clean with at least this much of the transit covered and
 #: no more than this fraction of its in-transit cadences inside a flare.
 CLEAN_COVERAGE = 0.8
@@ -185,6 +210,7 @@ def vetter_epoch_metrics(rec: dict, depth: float | None) -> dict:
                              if z_all > 0 and n > 1 else None),
         "flare_signal_share": float(pos[fl >= CLEAN_MAX_FLARE_FRAC].sum() / tot) if tot > 0 else None,
         "edge_signal_share": float(pos[~clean].sum() / tot) if tot > 0 else None,
+        **_gap_shares(rec, ep, pos, tot),
         "chi2_red_about_fit": float(np.sum((d - D) ** 2 * w) / max(n - 1, 1)),
     }
     ps = _m(rec, "depths", "per_sector") or {}
@@ -297,6 +323,9 @@ def collect(rec: dict) -> dict:
         "centroid_offset_arcsec": _f(_m(rec, "centroid", "combined_offset_arcsec")),
         # -- coverage -----------------------------------------------------------------------
         "frac_epochs_near_gap": _f(_m(rec, "instrument", "epochs", "frac_near_a_gap")),
+        "gap_distance_median_t14": _f(_m(rec, "instrument", "epochs", "gap_distance_median_t14")),
+        "gap_distance_min_t14": _f(_m(rec, "instrument", "epochs", "gap_distance_min_t14")),
+        "frac_epochs_within_2t14_of_gap": _f(_m(rec, "instrument", "epochs", "frac_within_2t14_of_a_gap")),
         "frac_epochs_partial": _f(_m(rec, "instrument", "epochs", "frac_missing_ingress_or_egress")),
         "frac_epochs_near_sector_edge": _f(_m(rec, "instrument", "epochs", "frac_near_sector_edge")),
     }
