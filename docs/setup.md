@@ -7,7 +7,7 @@ pip install -e ".[all]"
 pc-doctor
 ```
 
-`pc-doctor` checks packages, paths, network services and credentials, and tells
+`pc-doctor` checks packages, paths and network services, and tells
 you what each missing piece costs. Run it before anything else, and again if a
 test starts returning `INCONCLUSIVE` everywhere.
 
@@ -81,65 +81,12 @@ All are optional; each has a command-line equivalent or a default.
 | `PETCARE_CACHE` | cache of queries and cutouts | `$XDG_CACHE_HOME/petcare`, or `~/.cache/petcare` |
 | `PETCARE_SONORA` | Sonora Diamondback evolution tables | `<cache>/models/diamondback` |
 | `PETCARE_TARS` | parquet of `TICID`, `adopted_period` | not used |
-| `PETCARE_DEATHSTAR` | DEATHSTAR checkout, for `pc-archival` | none |
-| `PETCARE_DEATHSTAR_PYTHON` | interpreter in DEATHSTAR's environment | none |
 | `PETCARE_ONESIDED_MASK` | `0` disables restoring transit bottoms clipped by tessquicklook's quality mask | on |
 
 The cache can grow large: expect roughly 100-400 MB of cutouts per star for tier 2.
 Keep it off file-syncing services, which do not cope with this much write churn.
 
-## Credentials
+## Accounts
 
-**Tiers 0-2 need no accounts.** MAST, TESScut, Gaia, ExoFOP and the public LCO
-archive are queried anonymously. Only `pc-archival` (tier 3) logs in to anything.
-
-### ATLAS (`pc-archival`, southern targets)
-
-The forced-photometry service has its own account, separate from any other ATLAS
-login. Register at <https://fallingstar-data.com/forcedphot/>, then either set a
-token (<https://fallingstar-data.com/forcedphot/apiguide/>):
-
-```bash
-export ATLAS_API_TOKEN=...
-```
-
-or your username and password:
-
-```bash
-export ATLAS_USERNAME=...
-export ATLAS_PASSWORD=...
-```
-
-### ZTF (`pc-archival`, northern targets)
-
-ZTF frames are fetched with `ztfquery`, using an
-[IRSA account](https://irsa.ipac.caltech.edu/account/signon/login.do). Store the
-login once, in DEATHSTAR's environment:
-
-```bash
-/path/to/deathstar/env/bin/python -c "import ztfquery; ztfquery.io.set_account('irsa')"
-```
-
-### Keeping credentials safe
-
-Put exports in a file only you can read and never in this repository; `.env` and
-`secrets*` are ignored by git as a backstop. zsh reads `~/.zshrc` only for
-interactive shells, so a batch job will not see exports placed there: use
-`~/.zshenv`, or source your file in the job. `pc-doctor` confirms they are visible
-without printing them, and `pc-doctor --check-credentials` tries them.
-
-## Ground-based archives
-
-`pc-archival` calls [DEATHSTAR](https://github.com/awmann/DEATHSTAR) as a separate
-process, in its own environment (Python 3.9, numpy < 2). It needs this fork: the
-upstream repository has no ephemeris scan and no ATLAS downloader.
-
-```bash
-git clone https://github.com/awmann/DEATHSTAR.git
-git -C DEATHSTAR checkout petcare-2026-11      # the version this PetCare was tested with
-export PETCARE_DEATHSTAR=/path/to/DEATHSTAR
-export PETCARE_DEATHSTAR_PYTHON=/path/to/deathstar/env/bin/python
-```
-
-Runs take about 15 minutes per candidate and raw frames can use a lot of disk, so
-reserve this tier for a shortlist.
+**PetCare needs no accounts.** MAST, TESScut, Gaia, ExoFOP and the public LCO
+archive are queried anonymously.

@@ -70,7 +70,6 @@ TESTS = [
     ("epoch_audit", "pc_epochaudit", 1, True),
     ("centroid",   "pc_centroid",   2, True),
     ("pixels",     "pc_pixels",     2, True),
-    ("archival",   "pc_archival",   3, True),
     ("crossmatch", "pc_crossmatch", 3, True),
 ]
 
@@ -84,7 +83,7 @@ TEST_BY_NAME = {name: (mod, tier, uses_fit) for name, mod, tier, uses_fit in TES
 #: the light-curve tests only; the skipped tests can reject real planets too (a crowded
 #: field), and injections cannot measure that.
 INJECTED_SKIP = ("astrometry", "neighbours", "followup",
-                 "centroid", "pixels", "archival", "crossmatch")
+                 "centroid", "pixels", "crossmatch")
 INJECTED_WHY = ("an injected transit is in the light curve only: tests of the pixels, the "
                 "catalogues and the archives cannot respond to it and were not run")
 

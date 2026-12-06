@@ -43,7 +43,7 @@ from ..plotting import (C_BAD, C_BINNED, C_MODEL, C_OK, annotate_status,
 from ..result import Result
 
 TEST = "flares"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 #: Depth change, as a fraction of the unmasked depth, worth flagging.
 DEPTH_CHANGE_FLAG = 0.25
@@ -63,7 +63,19 @@ IN_TRANSIT_FLARE_FLAG = 0.10
 #: on both sides -- a baseline or ephemeris problem, not a flare -- and does
 #: not count: one planet-like candidate at P = 24.17 d rose 12 sigma after egress and
 #: 14 before at its vetted ephemeris, and 0.4 at the refitted one.
-EGRESS_RISE_SIGMA = 5.0
+EGRESS_RISE_SIGMA = 5.0      # 0.3.0 white-noise threshold, kept for reference
+#: 0.4.0: the rise, the pre-ingress guard and the per-epoch
+#: rises are scored against the same statistic at EGRESS_NULL_SHIFTS off-transit
+#: t0 shifts (s P for s in [max(SMIN, CLEAR T14 / P), 1 - that]); fewer than
+#: EGRESS_NULL_MIN usable shifts gives no calibrated number and no egress FAIL.
+#: Measured on our survey's candidates judged by eye and on planets injected into DS Tuc A.
+#: z > 3 (2.5 fails a candidate judged planet-like by eye).  On 6,777 survey candidates:
+#: 153 FAILs -> 42, and no candidate that survived 0.3.0 newly failed.
+EGRESS_RISE_Z = 3.0
+EGRESS_NULL_SHIFTS = 40
+EGRESS_NULL_MIN = 10
+EGRESS_NULL_SMIN = 0.15
+EGRESS_NULL_CLEAR = 4.75
 EGRESS_EPOCH_SIGMA = 3.0
 EGRESS_DEPTH_FRAC = 0.4
 
@@ -179,19 +191,30 @@ def run(ctx: cli.Context) -> Result:
 
     er = _egress_rise(lc.t, lc.f, p.period, p.t0, p.duration_days)
     r.metrics.update({f"egress_{k}": v for k, v in er.items()})
-    rise = bool(er.get("post_rise_sig") is not None
-                and er["post_rise_sig"] > EGRESS_RISE_SIGMA
-                and (er.get("rise_epoch_depth_frac") or 0) >= EGRESS_DEPTH_FRAC
-                and (er.get("pre_drop_sig") is None or er["pre_drop_sig"] > -EGRESS_RISE_SIGMA))
+    # 0.4.0: judged on the null-calibrated numbers (see _egress_rise).  No null
+    # (period too short for clear off-transit shifts) means no egress FAIL.
+    rise = bool(er.get("post_rise_z") is not None
+                and er["post_rise_z"] > EGRESS_RISE_Z
+                and (er.get("rise_epoch_depth_frac_cal") or 0) >= EGRESS_DEPTH_FRAC
+                and (er.get("pre_drop_z") is None or er["pre_drop_z"] > -EGRESS_RISE_Z))
     r.metrics["egress_rise"] = rise
-    rise_msg = (f"the flux rises {er.get('post_rise_sig', 0):.1f} sigma above the "
-                f"local baseline just after egress, and the epochs that do this "
-                f"carry {er.get('rise_epoch_depth_frac') or 0:.0%} of the depth: "
+    # With no clean off-transit phases (4.75 T14 > P/2, i.e. short periods) the rise
+    # is not judged at all -- no FAIL -- and the summary says so.
+    judged = er.get("post_rise_z") is not None
+    r.metrics["egress_rise_judged"] = bool(judged)
+    rise_msg = (f"the flux rises {er.get('post_rise_z') or 0:.1f} sigma above the "
+                f"local baseline just after egress, against the same statistic at "
+                f"{er.get('null_n')} off-transit phases (white-noise "
+                f"{er.get('post_rise_sig') or 0:.1f}), and the epochs that do this "
+                f"carry {er.get('rise_epoch_depth_frac_cal') or 0:.0%} of the depth: "
                 f"the dip folds onto a flare or a data gap. ") if rise else ""
 
     note = (f"threshold {thresh:.1f} sigma on a one-sided residual scatter of "
             f"{fl['sigma_ppm']:.0f} ppm; symmetric scatter "
             f"{fl['symmetric_sigma_ppm']:.0f} ppm")
+    if not judged and er.get("post_rise_sig") is not None:
+        note += ("; the post-egress rise was not judged: at this period and duration there are "
+                 "too few off-transit phases clear of the transit to calibrate it")
 
     if rise:
         # 0.3.0: a FAIL (it was a FLAG that our shortlist cut on).  On our
@@ -263,55 +286,115 @@ def _fold_depth(p, exclude) -> dict:
     return {"depth_ppm": depth, "err_ppm": err, "n_in": int(in_m.sum())}
 
 
-def _egress_rise(t, f, P, t0, w) -> dict:
-    """Post-egress rise and the share of the depth carried by epochs that rise.
+def _egress_stats(t, f, P, t0, w):
+    """Residuals and windows for the egress-rise check at one ephemeris (None if too sparse).
 
     Young stars vary on the transit timescale, so every epoch gets its own
     quadratic baseline through [2, 4] T14 on both sides of mid-transit and
-    everything is measured on the residual.  Uses the unbinned stitched light
-    curve, as the eye vetters see it.
+    everything is measured on the residual, in units of the white-noise error
+    of the window mean (single-point MAD / sqrt(N)).  Only points within
+    4 T14 of mid-transit matter, so only those are processed.
+    """
+    ph = ((t - t0 + 0.5 * P) % P) - 0.5 * P
+    near = np.abs(ph) < 4 * w
+    ph, f = ph[near], f[near]
+    ep = np.round((t[near] - t0) / P).astype(int)
+    o = np.argsort(ep, kind="stable")
+    ph, f, ep = ph[o], f[o], ep[o]
+    r = np.full_like(f, np.nan)
+    ue, start = np.unique(ep, return_index=True)
+    for a, z in zip(start, np.r_[start[1:], ep.size]):
+        pp, ff = ph[a:z], f[a:z]
+        b = np.abs(pp) > 2 * w
+        if (b & (pp < 0)).sum() >= 5 and (b & (pp > 0)).sum() >= 5:
+            r[a:z] = ff - np.polyval(np.polyfit(pp[b], ff[b], 2), pp)
+    ok = np.isfinite(r)
+    pre = ok & (ph > -1.5 * w) & (ph < -0.5 * w)
+    post = ok & (ph > 0.5 * w) & (ph < 1.5 * w)
+    base = ok & (np.abs(ph) > 2 * w)
+    intr = ok & (np.abs(ph) < 0.5 * w)
+    if pre.sum() < 3 or post.sum() < 3 or base.sum() < 10:
+        return None
+    sd = 1.4826 * np.median(np.abs(r[base] - np.median(r[base])))
+    if not sd > 0:
+        return None
+    dfc, esig = [], []
+    for e in ue:
+        sel = ep == e
+        mi = sel & intr
+        if mi.sum() < 2:
+            continue
+        mp = sel & post
+        dfc.append(max(0.0, -float(np.mean(r[mi]))) * mi.sum())
+        esig.append(float(np.mean(r[mp]) / (sd / np.sqrt(mp.sum()))) if mp.sum() >= 3 else np.nan)
+    return dict(post=float(np.mean(r[post]) / (sd / np.sqrt(post.sum()))),
+                pre_drop=float(-np.mean(r[pre]) / (sd / np.sqrt(pre.sum()))),
+                dfc=np.array(dfc), esig=np.array(esig))
+
+
+def _depth_share(dfc, esig, centre=0.0, scale=1.0):
+    """Share of the summed in-transit deficit carried by epochs that rise after egress."""
+    tot = float(dfc.sum())
+    if not tot > 0:
+        return None
+    rising = np.isfinite(esig) & ((esig - centre) / scale > EGRESS_EPOCH_SIGMA)
+    return round(float(dfc[rising].sum()) / tot, 3)
+
+
+def _robust(x):
+    """Median and robust scatter, the scatter floored at 1 (the white-noise unit)."""
+    x = np.asarray(x, float)
+    x = x[np.isfinite(x)]
+    med = float(np.median(x))
+    return med, max(1.0, 1.4826 * float(np.median(np.abs(x - med))))
+
+
+def _egress_rise(t, f, P, t0, w) -> dict:
+    """Post-egress rise, scored against the same statistic at off-transit phases.
+
+    The raw numbers (post_rise_sig, pre_drop_sig, rise_epoch_depth_frac) are in
+    white-noise units, as in 0.3.0.  They ignore red noise: on a spotted star the
+    quadratic baseline leaves rotation residuals correlated over hours, and on
+    DS Tuc A a "5 sigma" rise came up at half of all random no-planet
+    ephemerides.  So each is measured again with t0 moved by EGRESS_NULL_SHIFTS
+    fractions of the period (every moved window clear of the real transit), and
+    scored as z = (observed - null median) / max(1, null robust scatter).  The
+    per-epoch rises that decide the depth share are scored against all the
+    per-epoch values from all shifts.  The floor of 1 means the check is never
+    stricter than the white-noise one.
     """
     t, f = np.asarray(t, float), np.asarray(f, float)
     ok0 = np.isfinite(t) & np.isfinite(f)
     t, f = t[ok0], f[ok0]
-    ph = ((t - t0 + 0.5 * P) % P) - 0.5 * P
-    ep = np.round((t - t0) / P).astype(int)
-    near = np.abs(ph) < 4 * w
-    r = np.full_like(f, np.nan)
-    for e in np.unique(ep[near]):
-        m = (ep == e) & near
-        b = m & (np.abs(ph) > 2 * w)
-        if (b & (ph < 0)).sum() >= 5 and (b & (ph > 0)).sum() >= 5:
-            r[m] = f[m] - np.polyval(np.polyfit(ph[b], f[b], 2), ph[m])
-    ok = np.isfinite(r)
-    pre = ok & (ph > -1.5 * w) & (ph < -0.5 * w)
-    post = ok & (ph > 0.5 * w) & (ph < 1.5 * w)
-    base = ok & (np.abs(ph) > 2 * w) & (np.abs(ph) < 4 * w)
-    intr = ok & (np.abs(ph) < 0.5 * w)
-    if pre.sum() < 3 or post.sum() < 3 or base.sum() < 10:
-        return {"post_rise_sig": None, "pre_drop_sig": None,
-                "rise_epoch_depth_frac": None, "n_epochs": 0}
-    sd = 1.4826 * np.median(np.abs(r[base] - np.median(r[base])))
-    if not sd > 0:
-        return {"post_rise_sig": None, "pre_drop_sig": None,
-                "rise_epoch_depth_frac": None, "n_epochs": 0}
-    post_rise = float(np.mean(r[post]) / (sd / np.sqrt(post.sum())))
-    pre_drop = float(-np.mean(r[pre]) / (sd / np.sqrt(pre.sum())))
-    tot = rise_dep = 0.0
-    n = 0
-    for e in np.unique(ep[near]):
-        mi = (ep == e) & intr
-        if mi.sum() < 2:
-            continue
-        n += 1
-        dfc = max(0.0, -float(np.mean(r[mi]))) * mi.sum()
-        tot += dfc
-        mp = (ep == e) & post
-        if mp.sum() >= 3 and np.mean(r[mp]) / (sd / np.sqrt(mp.sum())) > EGRESS_EPOCH_SIGMA:
-            rise_dep += dfc
-    return {"post_rise_sig": round(post_rise, 2), "pre_drop_sig": round(pre_drop, 2),
-            "rise_epoch_depth_frac": round(rise_dep / tot, 3) if tot > 0 else None,
-            "n_epochs": n}
+    out = {"post_rise_sig": None, "pre_drop_sig": None, "rise_epoch_depth_frac": None,
+           "n_epochs": 0, "post_rise_z": None, "pre_drop_z": None,
+           "rise_epoch_depth_frac_cal": None, "null_n": 0, "null_post_scale": None,
+           "null_epoch_scale": None}
+    obs = _egress_stats(t, f, P, t0, w)
+    if obs is None:
+        return out
+    out.update(post_rise_sig=round(obs["post"], 2), pre_drop_sig=round(obs["pre_drop"], 2),
+               rise_epoch_depth_frac=_depth_share(obs["dfc"], obs["esig"]),
+               n_epochs=int(obs["dfc"].size))
+    smin = max(EGRESS_NULL_SMIN, EGRESS_NULL_CLEAR * w / P)
+    if smin >= 0.5:
+        return out
+    posts, pres, esigs = [], [], []
+    for s in np.linspace(smin, 1 - smin, EGRESS_NULL_SHIFTS):
+        nl = _egress_stats(t, f, P, t0 + s * P, w)
+        if nl is not None:
+            posts.append(nl["post"]); pres.append(nl["pre_drop"]); esigs.append(nl["esig"])
+    out["null_n"] = len(posts)
+    if len(posts) < EGRESS_NULL_MIN:
+        return out
+    mp, sp = _robust(posts)
+    mq, sq = _robust(pres)
+    me, se = _robust(np.concatenate(esigs))
+    out.update(post_rise_z=round((obs["post"] - mp) / sp, 2),
+               pre_drop_z=round((obs["pre_drop"] - mq) / sq, 2),
+               rise_epoch_depth_frac_cal=_depth_share(obs["dfc"], obs["esig"], me, se),
+               null_post_scale=round(sp, 2), null_epoch_scale=round(se, 2))
+    return out
 
 
 def _write_mask(path, t, mask):

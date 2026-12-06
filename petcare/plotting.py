@@ -252,7 +252,7 @@ def annotate_status(fig, result) -> None:
 
 #: Light-curve tests whose INCONCLUSIVE (or early-exit) result still gets a plot of the data
 #: it was handed: when a test is inconclusive, a vetter still needs the plot.  Tests without a light-curve view (stellar, exofop, astrometry, companion,
-#: duration, archival, crossmatch, followup, centroid, pixels) keep their own logic.
+#: duration, crossmatch, followup, centroid, pixels) keep their own logic.
 FALLBACK_TESTS = {"fit", "interp", "jointgp", "odd_even", "phasecurve", "depths", "shapetime",
                   "secondary", "uniqueness", "rotation", "shape", "flares", "instrument",
                   "transitlike"}

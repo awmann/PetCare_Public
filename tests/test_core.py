@@ -930,7 +930,7 @@ def test_redact_removes_credentials_from_error_text():
 
 def test_result_and_driver_redact(tmp_path):
     from petcare.result import Result, Target
-    r = Result(test="archival", version="0", target=Target(tic=1))
+    r = Result(test="crossmatch", version="0", target=Target(tic=1))
     r.inconclusive("failed on https://a.b/login?user=me&password=topsecret")
     r.metrics["stderr_tail"] = "url: /signon/login.do?josso_password=topsecret"
     assert "topsecret" not in str(r.to_dict())
@@ -1062,3 +1062,70 @@ def test_injected_mode_never_runs_what_an_injection_cannot_reach():
     assert args.injected and not cli_main.build_parser().parse_args(["--tic", "1"]).injected
     assert driver.summary_row({"injected": {"skipped": []}})["injected"] is True
     assert driver.summary_row({})["injected"] is False
+
+
+def test_egress_rise_is_scored_against_off_transit_phases():
+    # 0.4.0: on a rotating star the white-noise "sigma" of the post-egress rise is large at any
+    # ephemeris (DS Tuc A: > 5 at half of all random ones).  The check now scores it against the
+    # same statistic at off-transit phases, and does not judge it when there are none.
+    from petcare.scripts.pc_flares import _egress_rise
+    rng = np.random.default_rng(4)
+    t = np.arange(0.0, 54.0, 2.0 / 1440.0)
+    star = 1.0 + 0.01 * np.sin(2 * np.pi * t / 2.85) + 2e-4 * rng.standard_normal(t.size)
+    P, t0, w = 8.1, 2.3, 0.13
+    ph = ((t - t0 + 0.5 * P) % P) - 0.5 * P
+    quiet = star - 0.003 * (np.abs(ph) < 0.5 * w)                 # a transit on a rotating star
+    er = _egress_rise(t, quiet, P, t0, w)
+    assert er["null_n"] >= 10 and er["post_rise_z"] is not None and er["null_post_scale"] > 1
+    assert abs(er["post_rise_z"]) < 3
+    bump = quiet + 0.004 * ((ph > 0.5 * w) & (ph < 1.5 * w))      # every transit is followed by a rise
+    er = _egress_rise(t, bump, P, t0, w)
+    assert er["post_rise_z"] > 3 and er["rise_epoch_depth_frac_cal"] >= 0.4
+    short = _egress_rise(t, quiet, 0.9, t0, w)                     # 4.75 T14 > P/2: no clean phases
+    assert short["post_rise_sig"] is not None and short["post_rise_z"] is None and short["null_n"] == 0
+
+
+def test_optimiser_reaches_the_minimum_to_round_off_from_any_scale():
+    # pc_fit 0.4.0: parameters five orders of magnitude apart in range, an objective with a
+    # large constant in it -- scipy's defaults stopped 1e-6..1e-3 of the range short.
+    from petcare.fitting import _minimize
+    truth = np.array([0.3, 2.0e-4, -1.7])
+    scale = np.array([1.0, 1e-3, 5.0])
+    fun = lambda x: 1e5 + float(np.sum(((np.asarray(x) - truth) / scale) ** 2)) \
+        + 0.3 * float((x[0] - truth[0]) * (x[1] - truth[1]) / 1e-3)
+    bounds = [(-1.0, 1.0), (-1e-3, 1e-3), (-5.0, 5.0)]
+    res = _minimize(fun, [0.0, 0.0, 0.0], bounds)
+    assert np.all(np.abs(res.x - truth) < 1e-7 * np.array([2.0, 2e-3, 10.0]))
+    held = _minimize(fun, [0.0, 0.0, 0.0], [(-1.0, 1.0), (0.0, 0.0), (-5.0, 5.0)])
+    assert held.x[1] == 0.0 and abs(held.x[2] - truth[2]) < 1e-5
+
+
+def test_plateau_peak_does_not_jump_between_tied_cells():
+    # a staircase SNR grid: argmax moved the length of the plateau when one cell changed in the
+    # last digit; the centroid of the patch does not
+    from petcare.fitting import _plateau_peak
+    g = np.zeros((1, 41)); g[0, 10:31] = 10.0
+    a, _ = _plateau_peak(g)
+    g2 = g.copy(); g2[0, 30] += 1e-9
+    b, _ = _plateau_peak(g2)
+    assert abs(a[1] - 20.0) < 1e-9 and abs(b[1] - a[1]) < 1e-9
+    two = np.zeros(61); two[5:8] = 10.0; two[28:33] = 9.9          # two patches within 2%
+    c, top = _plateau_peak(two)
+    assert abs(c[0] - 30.0) < 1e-9 and top[0] in range(28, 33)     # the one nearest the centre
+
+
+def test_stability_draw_changes_the_flux_by_one_part_in_1e12(tmp_path, monkeypatch):
+    from petcare import io as pcio
+    t = np.arange(0.0, 20.0, 0.02)
+    f = 1.0 + 1e-3 * np.sin(t)
+    np.savez(tmp_path / "tic0000000042_s0001.npz", t=t, f=f, fcor=f, err_photon=np.full(t.size, 1e-3),
+             cadence_s=np.full(t.size, 1728.0), sector=1, tic_id=42)
+    monkeypatch.delenv(pcio.ENV_STABILITY_DRAW, raising=False)
+    base = pcio.load_lightcurve(str(tmp_path / "*.npz"))
+    monkeypatch.setenv(pcio.ENV_STABILITY_DRAW, "1")
+    one = pcio.load_lightcurve(str(tmp_path / "*.npz"))
+    again = pcio.load_lightcurve(str(tmp_path / "*.npz"))
+    monkeypatch.setenv(pcio.ENV_STABILITY_DRAW, "2")
+    two = pcio.load_lightcurve(str(tmp_path / "*.npz"))
+    rel = np.abs(one.f / base.f - 1.0)
+    assert 0 < rel.max() < 1e-10 and np.array_equal(one.f, again.f) and not np.array_equal(one.f, two.f)

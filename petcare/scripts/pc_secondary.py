@@ -98,7 +98,7 @@ NARROW_EPOCH_MEDIAN_FRAC = 0.5
 #: epochs at that phase, a median per-epoch depth of NARROW_EPOCH_MEDIAN_FRAC of the detected
 #: depth, and this fraction of it left in the mean once the deepest epoch is dropped; otherwise
 #: it is a FLAG.  Injected planets failed: 16 of 120 -> 1 at 40-60 d, 2 of 300 -> 1 at 1-30 d.
-#: Main-table fails kept: 90% below 5 d, 11% at 30-45 d (secproto/, 948 measured).
+#: Main-table fails kept: 90% below 5 d, 11% at 30-45 d (948 measured).
 FULL_WITHOUT_DEEPEST_FRAC = 0.5
 
 #: ...and the epochs must agree with each other (0.4.0): an eclipsing binary always has
@@ -116,7 +116,7 @@ FULL_WITHOUT_DEEPEST_FRAC = 0.5
 #:
 #: A FAIL needs CONSIST_MIN_GOOD good epochs and CONSIST_MIN_FRAC of the informative ones good;
 #: otherwise the detection is a FLAG.  This check can only turn a FAIL into a FLAG.
-#: Measured on 118 secondary-only signals judged by eye (secproto/consist_20261130): kept 33 of 35
+#: Measured on 118 secondary-only signals judged by eye: kept 33 of 35
 #: clear binaries and 17 of 21 probable ones, 2 of 31 not-convincing ones, and 0 of 27 injected
 #: planets with a >= 6 sigma, >= 2000 ppm scan peak.  The two clear binaries lost are deep eclipses
 #: with fewer than four well-covered epochs.  PROVISIONAL: the thresholds were chosen on that set.

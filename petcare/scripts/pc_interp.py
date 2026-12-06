@@ -45,7 +45,7 @@ from ..plotting import C_ALT, C_BAD, C_BINNED, C_MODEL, annotate_status, figure,
 from ..result import Result
 
 TEST = "interp"
-VERSION = "0.3.0"       # 0.3.0: per-sector null scatter (MAD), inverse-variance weighted epochs
+VERSION = "0.3.1"       # 0.3.1: fake-window comb independent of 1e-6 changes in the fitted duration; 0.3.0: per-sector null scatter (MAD), inverse-variance weighted epochs
 
 #: Mask half-width in transit durations -- must match what prep.prepare masks
 #: (in_transit width=2.5 is a full width of 2.5 T14, so 1.25 T14 either side).
@@ -217,13 +217,24 @@ def run(ctx: cli.Context) -> Result:
     real_mask = ephem.in_transit(t, period, t0, t14, width=2 * MASK_HALF_T14)
     ph = ephem.phase(t, period, t0)
     clear_ok = np.abs(ph) > FAKE_CLEARANCE_T14 * t14
-    rng = np.random.default_rng(getattr(a, "seed", 1))
-    spacing = FAKE_SPACING_T14 * t14
+    seed = getattr(a, "seed", 1)
+    rng = np.random.default_rng(seed)
+    # 0.3.1: the comb of fake centres is laid out with the duration rounded to a quarter of a
+    # cadence.  Its spacing is 10 T14 and it runs the length of the light curve, so a change of
+    # 1e-6 in the fitted duration moved the far end of the comb by a cadence, picked a different
+    # set of windows, and with it a different verdict (on one 0.57 d candidate: 44 fakes or 31, z -3.0 or
+    # +2.6, for durations 0.3 ms apart).  The windows themselves still use the fitted duration.
+    t14_comb = max(round(t14 / (0.25 * cadence)), 1) * 0.25 * cadence
+    spacing = FAKE_SPACING_T14 * t14_comb
+    # every batch's offset is drawn up front, and the bootstraps have their own generator, so the
+    # number of batches that turn out to be needed changes nothing else that is random
+    offsets = rng.uniform(0, 1, MAX_BATCHES)
+    rng = np.random.default_rng([seed, 7])
     fakes, last_batch = [], None
-    for _ in range(MAX_BATCHES):
+    for k_batch in range(MAX_BATCHES):
         if len(fakes) >= TARGET_FAKES:
             break
-        start = t.min() + rng.uniform(0, spacing)
+        start = t.min() + offsets[k_batch] * spacing
         cand = np.arange(start, t.max(), spacing)
         # centre must be clear of real transits (in phase), with data near it
         cph = ephem.phase(cand, period, t0)

@@ -20,24 +20,24 @@ the harmonic at 0.708 d, and taking the median across sectors stops it deciding 
 
 | | planet b | planet c |
 |---|---|---|
-| fit | PASS, 5432 ppm | PASS, 3103 ppm |
-| PASS / FLAG / INCONCLUSIVE / FAIL | 16 / 6 / 1 / 0 | 17 / 4 / 2 / 0 |
-| joint GP, above the null phases | FLAG, 40 sigma | PASS, 9.6 sigma |
+| fit | PASS, 5432 ppm | PASS, 3013 ppm |
+| PASS / FLAG / INCONCLUSIVE / FAIL | 16 / 6 / 1 / 0 | 16 / 5 / 2 / 0 |
+| joint GP, above the null phases | FLAG, 40 sigma | PASS, 9.9 sigma |
 | `interp` | PASS | FLAG |
 
 The INCONCLUSIVE on both is `epoch_audit`, which runs only to overrule a FAIL from
 `depths`, `odd_even` or `shapetime`; none failed. Planet c's second is `centroid`: the
-transit is detected at 4.6 sigma in the pixels, under the 5 sigma needed to place it.
+transit is detected at 4.0 sigma in the pixels, under the 5 sigma needed to place it.
 (`companion` also reports INCONCLUSIVE until the Sonora grid is downloaded; `pc-doctor`
 says how.)
 
 **Planet c shows what a test does when it cannot see a planet.** On its own statistics,
 `interp` objects to c: only 6 epochs, and on a star this active the same detrending at
-random times scatters by 93 times the white noise. Judged epoch by epoch against the random windows
-of its own sector, the shoulder-corrected excess stands at 1.9 sigma.
+random times scatters by 83 times the white noise. Judged epoch by epoch against the random windows
+of its own sector, the shoulder-corrected excess stands at 1.6 sigma.
 
 Before it fails a candidate, the test injects copies of the candidate's own depth at 12
-other phases and asks how often those pass. For c, 33% do: on this star the test would
+other phases and asks how often those pass. For c, 42% do: on this star the test would
 also object to a real transit this deep, so it cannot refute it, and the result is a FLAG
 that records the power. A deeper transit, or one the tests could have seen and did
 not, still fails.
@@ -48,4 +48,8 @@ allow (chi2 180 for 17 dof). Spots crossed by the planet, or unocculted spots ch
 between transits, do that to a real planet, so depth consistency only ever flags.
 
 Read a FLAG as "look at this, for this reason". c's other flags are worth reading too:
-`flares` finds the transit 47% deeper with flares masked.
+`flares` finds the transit 46% deeper with flares masked, and `secondary` reports a
+possible 5.0 sigma dip at phase 0.11, 15,500 ppm deep. A secondary FAIL needs 6 sigma,
+so this is a FLAG. With only 7 transits on a star this active, the phase scan's 1-sigma
+noise is 3,100 ppm, as deep as the transit itself, so look at the plot before reading
+anything into it.

@@ -46,6 +46,9 @@ import numpy as np
 #: Set ``PETCARE_LC_ROOTS`` to a colon-separated list of directories.  The
 #: package itself hardcodes no paths -- the local driver supplies them.
 ENV_LC_ROOTS = "PETCARE_LC_ROOTS"
+#: See the end of :func:`load_lightcurve`.
+ENV_STABILITY_DRAW = "PETCARE_STABILITY_DRAW"
+STABILITY_DRAW_EPS = 1e-12
 
 _SECTOR_RE = re.compile(r"[_-]s(\d{2,4})", re.IGNORECASE)
 
@@ -755,6 +758,19 @@ def load_lightcurve(paths, flux_column: str = "fcor",
     )
     if errors:
         lc.target.setdefault("load_warnings", errors)
+    # Stability draws: $PETCARE_STABILITY_DRAW = n > 0 multiplies every flux by (1 + 1e-12 g), g a
+    # unit Gaussian seeded by (TIC, n) -- nine orders of magnitude under the photometric noise.  A
+    # verdict that survives the change is a property of the data; one that does not was decided
+    # by round-off.  The survey's vetter runs draws 1 and 2 for the candidates that survive or
+    # fail by a single noise-sensitive test and reports the majority.
+    draw = int(os.environ.get(ENV_STABILITY_DRAW) or 0)
+    if draw > 0:
+        try:
+            seed = [int(lc.target.get("tic") or 0), draw]
+        except (TypeError, ValueError):
+            seed = [0, draw]
+        lc.f = lc.f * (1.0 + STABILITY_DRAW_EPS * np.random.default_rng(seed).standard_normal(lc.f.shape))
+        lc.target["stability_draw"] = draw
     return lc
 
 

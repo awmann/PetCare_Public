@@ -77,7 +77,7 @@ def build_parser():
                    help="injection-recovery mode: the candidate was injected into the light curve, so "
                         "the tests that cannot see it are never run -- pixels (centroid, pixels), "
                         "catalogue lookups (astrometry, neighbours) and archives (followup, "
-                        "archival, crossmatch).  Stellar parameters and every light-curve test run as "
+                        "crossmatch).  Stellar parameters and every light-curve test run as "
                         "usual.  The recovery rate that results is that of the light-curve tests only")
     g.add_argument("--no-t14-retry", action="store_true",
                    help="do not re-run from a longer duration when the fit fails on a search "

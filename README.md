@@ -44,26 +44,13 @@ pc-doctor
 
 Python 3.10+. [`docs/setup.md`](docs/setup.md) covers getting light curves
 (including [tessquicklook](https://github.com/awmann/tessquicklook)), rotation
-periods, environment variables and credentials. **PetCare assumes your light
+periods and environment variables. **PetCare assumes your light
 curve is already corrected for dilution.**
 
-### Accounts and credentials
+### Accounts
 
-Tiers 0–2 need no accounts: MAST, TESScut, Gaia, the TIC, ExoFOP and the LCO
-archive are all queried anonymously. Only `pc-archival` (tier 3) logs in to
-anything, and it reads everything from the environment:
-
-| for | PetCare looks for | how to set it up |
-|---|---|---|
-| DEATHSTAR (all of `pc-archival`) | `$PETCARE_DEATHSTAR` (the checkout) and `$PETCARE_DEATHSTAR_PYTHON` (its interpreter), or `--deathstar` / `--deathstar-python` | [setup.md § Ground-based archives](docs/setup.md#ground-based-archives) |
-| ATLAS forced photometry | `$ATLAS_API_TOKEN` (or `$ATLAS_TOKEN`), else `$ATLAS_USERNAME` + `$ATLAS_PASSWORD` | register at <https://fallingstar-data.com/forcedphot/>, a separate account from any other ATLAS login |
-| ZTF | the IRSA login `ztfquery` stores in `~/.ztfquery` | run `ztfquery.io.set_account('irsa')` once, in DEATHSTAR's environment |
-
-Without them `pc-archival` returns INCONCLUSIVE and says which one is missing;
-nothing else is affected. Export them in `~/.zshenv` (or source a file in your
-job), not `~/.zshrc`, which batch jobs don't read. `pc-doctor --check-credentials`
-tries each login without printing it. Details in
-[`docs/setup.md`](docs/setup.md#credentials).
+PetCare needs no accounts: MAST, TESScut, Gaia, the TIC, ExoFOP and the LCO
+archive are all queried anonymously.
 
 ---
 
@@ -110,7 +97,7 @@ See [`Notebooks/`](Notebooks/) for worked examples with plots, and
 ([`ds_tuc`](examples/ds_tuc/README.md), a shallow planet on an active star),
 HIP 67522 ([`hip67522`](examples/hip67522/README.md), what a test does when it cannot
 see a planet), and TOI-1556.01 ([`toi1556`](examples/toi1556/README.md), a nearby
-eclipsing binary caught in the TESS pixels and resolved in ZTF).
+eclipsing binary caught in the TESS pixels).
 
 ---
 
@@ -133,7 +120,7 @@ best-covered of thirteen shown).
 ![DS Tuc A c individual transits](docs/images/dstuc_c_transits_individual.png)
 
 **Is the dip bigger than what the detrending invents?** (`pc-interp`) The same mask
-dropped at 408 random times on this star shows what interpolating the GP across a gap
+dropped at 399 random times on this star shows what interpolating the GP across a gap
 leaves behind on its own; the real epochs are compared with that.
 
 ![DS Tuc A c interpolation test](docs/images/dstuc_c_interp.png)
@@ -146,7 +133,6 @@ null phases.
 
 **Which star is the signal on?** (`pc-centroid`, TOI-1556.01) The depth image (middle)
 peaks on a neighbour 37″ away (green ×), not the target (black +), in each sector shown.
-DEATHSTAR then finds that neighbour eclipsing in ZTF.
 
 ![TOI-1556.01 difference imaging](examples/toi1556/figures/centroid.png)
 
@@ -179,7 +165,7 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 | `pc-phasecurve` | is the dip a sharp transit, or the star's own modulation at that period — does it repeat where the star repeats? Modulation is blamed only in a view that could see a transit of the candidate's depth. |
 | `pc-shapetime` | does the transit keep its duration and depth over the years, as a planet's does? |
 | `pc-epochaudit` | do the transits agree when each is fitted together with the star's variability? Overrules a FAIL from `pc-depths`, `pc-shapetime` or `pc-oddeven` when they do |
-| `pc-flares` | is the fold carried by flare-adjacent cadences? |
+| `pc-flares` | is the fold carried by flare-adjacent cadences, and does the flux rise just after egress more than it does at other phases on this star? |
 | `pc-interp` | is the dip bigger than what the masked-GP interpolation invents on its own at phases with no transit? |
 | `pc-jointgp` | fitted transit by transit together with a restrained GP, is the depth significant against the same fit at null phases? |
 | `pc-uniqueness` | ModShift and the related Robovetter metrics: is the dip unique in the fold, and is it a dip? Reports numbers only; gives no verdict. |
@@ -198,16 +184,8 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 
 | tool | question |
 |---|---|
-| `pc-archival` | is the transit present in ground-based archival photometry (via DEATHSTAR)? |
 | `pc-crossmatch` | does an independent light curve of the same star measure the same depth? |
 | `pc-followup` | what has already been observed, on ExoFOP and in the LCO archive? |
-
-`pc-archival` is a thin driver: it calls
-[DEATHSTAR](https://github.com/awmann/DEATHSTAR) (Ross et al. 2024) as a
-subprocess rather than vendoring it, so DEATHSTAR stays at its own checkout,
-in its own environment, and keeps its own citation. Point `--deathstar` (or
-`$PETCARE_DEATHSTAR`) at that checkout and `--deathstar-python` at the
-interpreter it was installed into.
 
 ### Cross-target — run once over a whole candidate list
 
@@ -248,7 +226,7 @@ retry:
   light curve is in the light curve only: the pixels do not hold it, and
   Gaia, ExoFOP and the archives know nothing of it. With this flag the driver
   never runs `pc-centroid`, `pc-pixels`, `pc-astrometry`,
-  `pc-neighbours`, `pc-followup`, `pc-archival` or `pc-crossmatch`, whatever
+  `pc-neighbours`, `pc-followup` or `pc-crossmatch`, whatever
   `--tiers` or `--only` ask for; the stellar parameters and every light-curve
   test run as usual. The merged record lists what was skipped (`injected`),
   and results of those tests left in the folder by an ordinary run are not
@@ -270,18 +248,38 @@ the fit is a measurement. It never refutes anything.
   fit's, which means the GP absorbed the transit. A fit is disqualified first
   if it did not converge, its depth is not positive, it is no better than no
   transit, or Rp/R* (or a/R* with no stellar density) sits on a bound.
-- *Starts* (0.3.4). Each fit is optimized from a structured set of starts:
-  - the default start;
-  - a grid in b (0.1, 0.45, 0.75, 0.92), each with the a/R* that reproduces
-    the seed duration;
-  - a grazing start (b = 1);
-  - one random start.
-
-  The best result is then polished from where it landed. If t0 or the
-  period finishes on its bound, that bound is widened (×3, capped at 1 T14
-  and 2% of P) and the fit continues from there, once.
-- *Grazing* (0.3.3). b runs up to 1 + Rp/R*. b = 0 is a physical edge, not a
-  railed parameter.
+- *Search* (0.4.0, `fitting._seeded_search`). The likelihood in mid-time and
+  period is a field of local minima for a weak or sparsely sampled transit,
+  and an optimizer started at the center of the box reached a different one
+  for every tiny change in the data. So the fit first evaluates the likelihood
+  on a 17 × 17 grid in (mid-time, period) at the starting shape, keeps the
+  five best local minima of the grid, and from each runs a descent confined to
+  ±1.5 grid cells around it (the box moves if the answer leans on its wall).
+  Each seed is tried in three starting shapes: the seed duration at b = 0.3,
+  at b = 0.75, and grazing. The best result wins. If t0 or the period finishes
+  on the outer bound, that bound is widened (×3, capped at 1 T14 and 2% of P)
+  and the search continues from there, once.
+- *Parameters* (0.4.0). The mid-time is fitted at the transit nearest the
+  middle of the data, where it is nearly uncorrelated with the period; the
+  reported t0 and its error are projected back to the input epoch. The impact
+  parameter is fitted as b / (1 + Rp/R*) in [0, 0.999], so a grazing fit
+  approaches b = 1 + Rp/R* smoothly. b = 0 is a physical edge, not a railed
+  parameter.
+- *Stellar density* (0.4.0). When the star's density is known, ln a/R★ has a
+  Gaussian prior centered on the density's value, σ = 0.25 (a 50% density
+  error, or e ≈ 0.2, at one sigma), inside the hard bounds above. Transit
+  photometry of these stars leaves b and a/R★ degenerate to a few hundredths
+  in lnL, and without the prior which of two such fits was reported, and with
+  it the duration and depth every later test uses, was decided by round-off.
+  The reported lnL is the data's alone.
+- *Optimizer* (0.4.0, `fitting._minimize`). Every optimization (the
+  variability model's hyperparameters and both transit fits) runs on
+  parameters scaled to [−1, 1] across their bounds, with the objective
+  measured from its value at the start, then a Newton polish on a wide
+  central-difference stencil. Without this, finite-difference gradients were
+  lost in the likelihood's own round-off and the optimizer stopped 10⁻⁶ to
+  10⁻³ of the parameter range short of the minimum, at a point that differed
+  between machines.
 - *Duration re-seed.* If the fitted T14 exceeds the seed by more than 25%,
   the variability model and the fit are redone with the fitted duration. A
   second pass whose depth collapses falls back to the first pass's ephemeris.
@@ -324,7 +322,39 @@ informative epochs good; otherwise the detection is a FLAG. A star that
 dips at random gives deep dips at one of several hundred trial phases, but
 not the same dip each time.
 
-**5. One test overrules others** (`petcare/verdict.py`). If `pc-epochaudit`
+**5. Tests scored against the same star at other phases.** Several tests
+measure a statistic at the transit and the same statistic where there is no
+transit, because on an active star white-noise errors are far too small.
+
+- *`pc-flares`, the post-egress rise* (0.4.0). A dip that folds onto a flare
+  or a data gap shows a rise just after egress. Each epoch gets a quadratic
+  baseline through 2 to 4 T14 either side of mid-transit; the mean residual
+  0.5 to 1.5 T14 after mid-transit, the same before ingress, and each epoch's
+  own post-egress rise are then recomputed with t0 moved to 40 phases clear of
+  the transit, and scored as z = (observed − null median) / max(1, robust
+  scatter of the null). The test FAILs when the rise has z > 3, the epochs that
+  rise carry at least 40% of the depth, and the pre-ingress window is not
+  depressed by more than 3 (a hump on both sides is a baseline or ephemeris
+  problem, not a flare). On a star rotating in 2.85 d with percent-level
+  amplitude, the uncalibrated (0.3.0) version of this check exceeded its
+  threshold at half of all random ephemerides and refuted about 10% of
+  injected planets; the calibrated one refuted none of 5,749. Where 4.75 T14 is
+  more than half the period there are too few clean off-transit phases, and the
+  rise is not judged; the reason text says so and `egress_rise_judged` is
+  false.
+- *`pc-interp`* places random windows on a comb every 10 T14 along the light
+  curve and measures what the masked-GP interpolation invents in each. Since
+  0.3.1 the comb is laid out with T14 rounded to a quarter of a cadence, the
+  offsets of all batches are drawn before any is measured, and the bootstraps
+  have their own random stream. A change of 10⁻⁶ in the fitted duration
+  previously moved the far end of the comb by a cadence and gave a different
+  set of windows and a different verdict. The verdict on a short-period
+  candidate, where only 30 to 40 windows fit between transits, still depends
+  on which windows those are: the result is repeatable, not more certain.
+- *`pc-jointgp`* and *`pc-centroid`* calibrate in the same way (null phases;
+  see their module docstrings).
+
+**6. One test overrules others** (`petcare/verdict.py`). If `pc-epochaudit`
 passes, a FAIL from `pc-depths`, `pc-shapetime` or `pc-oddeven` counts as a
 FLAG. If the audit finds odd and even depths consistent, a FAIL from
 `pc-oddeven` counts as a FLAG. The per-test records are never edited; the
@@ -356,7 +386,7 @@ in the data, in transit durations (`epochs.gap_distance_t14`), and the vetting
 metrics give the share of the detection that sits within two durations of a
 break (`ve_gap_signal_share`). These are measures only; no verdict uses them.
 
-**6. Every light-curve test leaves a plot.** A test that stops before drawing
+**7. Every light-curve test leaves a plot.** A test that stops before drawing
 its own figure still gets one (`plotting.fallback_plot`, called from
 `driver._run_one` and `cli.finish` before the JSON is written). The fallback
 plot has four panels, stamped with the verdict:
@@ -369,7 +399,7 @@ plot has four panels, stamped with the verdict:
 
 `FALLBACK_TESTS` lists which tests get one.
 
-**7. Pixels** (`pc-centroid`, engine in `petcare/diffimage.py`).
+**8. Pixels** (`pc-centroid`, engine in `petcare/diffimage.py`).
 
 - *Difference image.* Per sector, each pixel gets its own quadratic baseline
   in every transit window. The baseline minus the in-transit mean is a depth
@@ -393,11 +423,36 @@ plot has four panels, stamped with the verdict:
   rotates with spacecraft roll is a PRF systematic and only a FLAG.
 - *Precision.* Position precision is about 2 px divided by the transit S/N.
 
-**8. What the driver writes.** `out/<target>/<test>.json` per test,
+**9. What the driver writes.** `out/<target>/<test>.json` per test,
 `petcare.json` merged, and `summary.csv` with each test's status and reason and
 the vetting metrics as `m_*` columns. Turning a set of statuses into a shortlist
 or a plot gallery is left to your own scripts (see
 [`docs/batch_runs.md`](docs/batch_runs.md)).
+
+**10. Reproducibility and stability draws.** A verdict should be a property of
+the data, not of the machine or the last digit of a flux. Before pc-fit 0.4.0
+and pc-interp 0.3.1 it often was not: multiplying every flux by
+(1 + 10⁻¹² g), with g a unit Gaussian, nine orders of magnitude below the
+photometric noise, changed the light-curve verdict of 22% of 240 young-star
+candidates judged by eye and the fitted depth by more than 10% for a third of
+them. The causes were optimizers stopping short of the minimum, starts falling
+into different local minima, ties between neighboring cells of a grid search,
+the b–a/R★ degeneracy, and pc-interp's window comb. With the changes described
+above, the same test gives 4.6% (11 of 240), the fitted depth agrees to 10⁻⁶ in
+140 of the 240, and an Apple-silicon and an Intel machine disagree on 4% of
+verdicts. All ten known planets in the set survive in every draw.
+
+What remains are candidates whose data do not pick one answer: near-tied
+fits, and statistics that land on a threshold. To expose them, setting
+`PETCARE_STABILITY_DRAW=n` (n ≥ 1) makes the light-curve loader multiply every
+flux by (1 + 10⁻¹² g), with g seeded by the TIC and n; the record notes the
+draw. A survey can run draws 1 and 2 beside the ordinary run and take the
+majority verdict of each test, flagging candidates whose draws disagree. Our
+survey does this for candidates that survive, or are refuted only by
+the tests that changed between draws (`pc-jointgp`, `pc-interp`,
+`pc-shapetime`, `pc-depths`, `pc-duration`, `pc-secondary`, `pc-flares`,
+`pc-oddeven`, `pc-phasecurve`), about 12% of its candidates. `pc-transitlike`,
+the pixel tests and the catalogue tests did not change in any draw.
 
 ---
 
@@ -482,6 +537,16 @@ this sample.
 8. **Thresholds are calibrated, not chosen.** Every threshold in the source is
    annotated with the cost it was measured to carry, or marked `PROVISIONAL`
    if it has not been measured yet. See [`calibration/`](calibration/).
+9. **Score against the same star, not against white noise.** A statistic in
+   units of single-point scatter / √N treats rotation residuals as signal: the
+   post-egress rise was a "5σ" event at half of all random ephemerides on one
+   star. Measure the statistic again where there is no transit and score
+   against that.
+10. **A verdict must survive round-off.** Change the fluxes by one part in
+    10¹² and run again (section 10 of *How a run works*). If the answer moves,
+    the optimizer is not converged, a search found a different local minimum,
+    or a grid tie was broken arbitrarily — and the same will happen on
+    someone else's computer.
 
 ---
 
@@ -513,18 +578,18 @@ PetCare is by Madyson Barber and Andrew Mann, with the paper in preparation
 Many of these tests are existing transit-vetting methods adapted to young stars,
 not new inventions, and those methods deserve the citation. They include ModShift
 (Thompson et al. 2018), SHP from LEO-vetter (Kunimoto et al. 2025), and LATTE's
-pixel-level plots (Eisner et al. 2020). PetCare also relies on DEATHSTAR (Ross et al.
-2024), the Sonora Diamondback models (Morley et al. 2024), and the TIC, Gaia, and
+pixel-level plots (Eisner et al. 2020). PetCare also relies on the Sonora Diamondback models (Morley et al. 2024), and the TIC, Gaia, and
 MAST archives.
 
 ---
 
 ## Status
 
-Working and validated against known planets; thresholds still being
-calibrated. Known limitations are listed in `calibration/README.md` and in the
-module docstrings. `pc-archival` depends on an external DEATHSTAR checkout and
-is exercised least.
+The versions used for our survey vetting are pc-fit
+0.4.0, pc-interp 0.3.1 and pc-flares 0.4.0, with the other tests at the
+versions in their modules at that commit; a record's `version` field and
+`provenance.git_sha` say which ran. Known limitations are listed in
+`calibration/README.md` and in the module docstrings.
 
 Contributions and bug reports are welcome. If a test refutes a planet you know
 to be real, that is the most useful bug report there is — please include the

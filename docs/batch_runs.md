@@ -57,7 +57,7 @@ runs them, whatever `--tiers` or `--only` ask for:
 |---|---|
 | `pc-centroid`, `pc-pixels` | pixel-level: the cutouts do not contain the transit |
 | `pc-astrometry`, `pc-neighbours` | Gaia lookups: they describe the star, not the injection |
-| `pc-followup`, `pc-archival`, `pc-crossmatch` | ground-based and other-pipeline data: none of it contains the transit |
+| `pc-followup`, `pc-crossmatch` | ground-based and other-pipeline data: none of it contains the transit |
 
 The stellar parameters and every light-curve test run as usual. `petcare --list-tests
 --injected_planet` prints which tests run. Each merged record lists what was skipped

@@ -43,7 +43,7 @@ from ..result import Result
 from ..stellar import duration_t14, reconcile_density, rho_circ
 
 TEST = "fit"
-VERSION = "0.3.6"       # 0.3.6: a GP amplitude > 20x the depth no longer makes the fit INCONCLUSIVE; 0.3.5: 8-20x no longer a FLAG
+VERSION = "0.4.0"       # 0.4.0: reproducible to round-off -- conditioned and polished optimiser, mid-time fitted at the mid-data epoch, grid-seeded confined search, tie-robust ephemeris refinement, stellar-density prior on a/R*; 0.3.6: a GP amplitude > 20x the depth no longer makes the fit INCONCLUSIVE; 0.3.5: 8-20x no longer a FLAG
 
 #: GP amplitude / transit depth.  On 71 known planets this ratio had a median of 2.6 where the
 #: GP+transit fit recovered the planet and 10.8 where it did not.

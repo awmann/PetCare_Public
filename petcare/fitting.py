@@ -28,7 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import OptimizeResult, minimize
 
 from .stellar import a_over_rs, duration_t14, rho_circ
 
@@ -43,6 +43,132 @@ from .stellar import a_over_rs, duration_t14, rho_circ
 #: railed, failed its self-check, and pc_secondary could not refute on its ephemeris
 #: (one such binary had a 1.6% secondary at phase 0.5, at 45 sigma).
 B_MAX = 1.6
+#: Inside the optimiser the impact parameter is carried as u_b = b / (1 + Rp/R*), bounded at UB_MAX,
+#: so the no-eclipse region b >= 1 + Rp/R* is the edge of the box and not a 1e10 wall inside it
+#: (see _minimize).  b = UB_MAX * (1 + Rp/R*) never exceeds B_MAX.
+UB_MAX = 0.999
+
+
+#: Newton polish (see _minimize): stencil half-width in the scaled coordinates, iterations, and
+#: the longest step taken on trust.
+POLISH_H, POLISH_ITER, POLISH_MAX_STEP = 1e-3, 4, 0.05
+
+
+def _polish(g, z, f):
+    """Newton steps on a wide central-difference stencil, from an L-BFGS-B result.
+
+    L-BFGS-B with forward differences stops where the gradient is lost in the objective's own
+    round-off noise (~1e-9 for a GP likelihood of 1e5): 1e-6 to 1e-3 of the parameter range from
+    the true optimum, differently on every machine and for every 1e-12 change in the data.  A
+    stencil of POLISH_H is far above that noise, so a Newton step from it lands within ~1e-8.
+    ``g`` is the objective in the scaled coordinates (box [-1, 1]); parameters sitting on a bound
+    with the objective still falling outward are held there.  Returns (z, f).
+    """
+    n = z.size
+    for _ in range(POLISH_ITER):
+        e = np.eye(n) * POLISH_H
+        f0 = g(z)
+        if not np.isfinite(f0) or abs(f0) >= 1e9:
+            break
+        # A parameter on a wall, with the objective rising as it steps back inside, stays there
+        # and takes no part in the stencil (stepping it would evaluate off the optimum's face).
+        held = np.zeros(n, bool)
+        for i in range(n):
+            if z[i] <= -1.0 + 1e-12:
+                held[i] = g(z + e[i]) > f0
+            elif z[i] >= 1.0 - 1e-12:
+                held[i] = g(z - e[i]) > f0
+        idx = np.flatnonzero(~held)
+        if idx.size == 0:
+            break
+        # the stencil must stay inside the box: shift it inward where a free parameter is near a wall
+        zc = z.copy()
+        zc[idx] = np.clip(z[idx], -1.0 + POLISH_H, 1.0 - POLISH_H)
+        fc = g(zc)
+        fp, fm = np.full(n, np.nan), np.full(n, np.nan)
+        for i in idx:
+            fp[i], fm[i] = g(zc + e[i]), g(zc - e[i])
+        if not (np.isfinite(fp[idx]).all() and np.isfinite(fm[idx]).all() and np.isfinite(fc)) \
+                or max(np.abs(fp[idx]).max(), np.abs(fm[idx]).max(), abs(fc)) >= 1e9:
+            break
+        grad = (fp - fm) / (2 * POLISH_H)
+        H = np.zeros((n, n))
+        for a_ in idx:
+            H[a_, a_] = (fp[a_] - 2 * fc + fm[a_]) / POLISH_H ** 2
+            for b_ in idx[idx > a_]:
+                H[a_, b_] = H[b_, a_] = (g(zc + e[a_] + e[b_]) - g(zc + e[a_] - e[b_])
+                                         - g(zc - e[a_] + e[b_]) + g(zc - e[a_] - e[b_])) / (4 * POLISH_H ** 2)
+        Hs = H[np.ix_(idx, idx)]
+        try:
+            if not np.isfinite(Hs).all() or np.linalg.eigvalsh(Hs).min() <= 0:
+                break
+            step = -np.linalg.solve(Hs, grad[idx] + Hs @ (z - zc)[idx])
+        except np.linalg.LinAlgError:
+            break
+        if not np.isfinite(step).all() or np.abs(step).max() > POLISH_MAX_STEP:
+            break
+        z_new = z.copy()
+        z_new[idx] = np.clip(z[idx] + step, -1.0, 1.0)
+        f_new = g(z_new)
+        if not np.isfinite(f_new) or f_new > f + 1e-6:
+            break
+        done = np.abs(z_new - z).max() < 1e-9
+        z, f = z_new, f_new
+        if done:
+            break
+    return z, f
+
+
+def _minimize(fun, x0, bounds, maxiter=600, maxfun=None, polish=True):
+    """L-BFGS-B, conditioned so that round-off does not decide the answer.
+
+    scipy's defaults on the raw problem let a perturbation of one part in 1e12 in the fluxes, or a
+    different BLAS, move the fitted depth by tens of percent (21% of the candidates
+    judged by eye in our survey changed verdict between such draws).  Three things did it, and this removes them:
+
+    * the stopping rule is relative to |f|, and a GP log-likelihood is ~1e5, most of it a constant:
+      the search stopped as soon as a step gained < ~1e-4 in lnL, anywhere along a flat valley.
+      Here the objective is measured from its value at the start, and ftol is tight;
+    * the finite-difference step was 1e-8 in parameters whose ranges differ by five orders of
+      magnitude, so the gradient was dominated by cancellation.  Every free parameter is mapped
+      to [-1, 1] across its bounds and differenced with a step of 1e-6 there;
+    * parameters with zero-width bounds are simply not part of the search.
+
+    Returns scipy's result with ``x`` in the caller's coordinates and ``fun`` the caller's value.
+    """
+    x0 = np.asarray(x0, float)
+    lo = np.array([b[0] for b in bounds], float)
+    hi = np.array([b[1] for b in bounds], float)
+    half, mid = 0.5 * (hi - lo), 0.5 * (hi + lo)
+    free = half > 0
+
+    def to_x(z):
+        x = np.where(free, mid, lo)
+        x[free] = np.clip(mid[free] + np.asarray(z, float) * half[free], lo[free], hi[free])
+        return x
+
+    z0 = np.clip((np.clip(x0, lo, hi)[free] - mid[free]) / half[free], -1.0, 1.0)
+    f_ref = fun(to_x(z0))
+    if not np.isfinite(f_ref) or abs(f_ref) >= 1e9:
+        f_ref = 0.0
+    if not free.any():
+        return OptimizeResult(x=to_x(z0), fun=fun(to_x(z0)), success=True, nit=0, nfev=1,
+                              message="nothing free")
+    opts = dict(maxiter=int(maxiter), ftol=1e-13, gtol=1e-8, eps=1e-6)
+    if maxfun:
+        opts["maxfun"] = int(maxfun)
+    g = lambda z: fun(to_x(z)) - f_ref          # noqa: E731
+    res = minimize(g, z0, method="L-BFGS-B", bounds=[(-1.0, 1.0)] * int(free.sum()), options=opts)
+    z, fz = np.asarray(res.x, float), float(res.fun)
+    if polish and np.isfinite(fz) and abs(fz + f_ref) < 1e9:
+        z, fz = _polish(g, z, fz)
+    res.z = z
+    res.g = g
+    res.f_ref = f_ref
+    res.to_x = to_x
+    res.x = to_x(z)
+    res.fun = float(fz + f_ref)
+    return res
 
 
 def transit_model(t, t0, period, rp_rs, a_rs, b, u=(0.42, 0.22),
@@ -291,6 +417,14 @@ A_RS_TOLERANCE = 3.0
 #: weak signal out to 20+ hours; at 1.4, fits more than 2x the true T14 fell
 #: from 10 to 3 of 150 injections.
 A_RS_TOLERANCE_LONG = 1.4
+#: Width (in ln a/R*) of the Gaussian prior that centres a/R* on the stellar-density value when the
+#: density is known.  Impact parameter and a/R* trade off along a valley that TESS data on these
+#: stars leave flat to a few hundredths in lnL: b = 0 and b = 0.7 fits of the same transit differed
+#: by 0.03-0.4 in lnL on three survey candidates at 10-29 d, so which one the
+#: optimiser reported -- and with it the depth, the duration and every test fed by them -- was
+#: decided by round-off.  The star's density is information about exactly that direction.  0.25
+#: covers a 50% density error or e ~ 0.2 at one sigma; the hard bounds above are unchanged.
+A_RS_PRIOR_SIGMA = 0.25
 
 
 def fit_gp_hyperparameters(t, f, mask_out, min_rho_days: float,
@@ -421,8 +555,7 @@ def _fit_gp_once(t, f, mask_out, min_rho_days, max_rho_days, prot,
         return -ll if np.isfinite(ll) else 1e10
 
     x0 = np.array([np.clip(v, lo, hi) for v, (lo, hi) in zip(x0, bounds)])
-    res = minimize(nll, x0, method="L-BFGS-B", bounds=bounds,
-                   options=dict(maxiter=400))
+    res = _minimize(nll, x0, bounds, maxiter=400)
     if not np.isfinite(res.fun) or res.fun >= 1e9:
         return GPSpec(kind=spec.kind, names=spec.names, bounds=bounds,
                       success=False, reason="hyperparameter fit did not converge",
@@ -510,6 +643,38 @@ def _box_snr_grid(t, f, periods, t0_grid_rel, t0_anchor, dur_days):
     return out, n_in_grid
 
 
+#: Grid cells within this fraction of the top box SNR count as the same peak (see _plateau_peak).
+PLATEAU_FRAC = 0.02
+
+
+def _plateau_peak(grid):
+    """Where a box-SNR grid peaks, as fractional indices, robust to ties.
+
+    The box SNR is built from medians and hard window edges, so over a fine grid it is a staircase:
+    neighbouring cells tie exactly, and one cadence crossing a window edge reorders them.  ``argmax``
+    then jumps the length of a plateau for a 1e-9 change in its inputs (a refined period moved by
+    2.5e-5 on one 25 d candidate, and the fit that followed by 7% in depth).  Here every cell within
+    PLATEAU_FRAC of the maximum counts; they are grouped into connected patches, the patch nearest
+    the centre of the grid (the input ephemeris) is taken -- patches that close in SNR cannot be
+    told apart -- and its centroid is the answer.  Returns (fractional index per axis, the patch's
+    best cell as integer indices)."""
+    from scipy import ndimage
+    g = np.where(np.isfinite(grid), grid, -np.inf)
+    mx = float(g.max())
+    lab, n = ndimage.label(g >= mx - PLATEAU_FRAC * abs(mx))
+    centre = (np.array(g.shape) - 1) / 2.0
+    scale = np.maximum(np.array(g.shape, float), 1.0)
+    best, best_d = 1, np.inf
+    for k in range(1, n + 1):
+        idx = np.argwhere(lab == k)
+        d = float(np.min(np.sum(((idx - centre) / scale) ** 2, axis=1)))
+        if d < best_d:
+            best, best_d = k, d
+    idx = np.argwhere(lab == best)
+    top = idx[int(np.argmax(g[tuple(idx.T)]))]
+    return idx.mean(axis=0), tuple(int(v) for v in top)
+
+
 def _blocks(t, gap_days: float = 10.0):
     """Contiguous observing blocks, split at gaps longer than ``gap_days``."""
     order = np.argsort(t)
@@ -553,11 +718,12 @@ def coarse_phase_offsets(t, f, period, t0, dur_days,
                          for d in offsets])
         if not np.isfinite(snrs).any():
             continue
-        j = int(np.nanargmax(snrs))
-        if snrs[j] < min_snr:
+        if np.nanmax(snrs) < min_snr:
             continue
+        (cj,), (j,) = _plateau_peak(snrs)
         out.append({"t_mid": 0.5 * (t_lo + t_hi), "t_start": t_lo,
-                    "t_stop": t_hi, "offset_days": float(offsets[j]),
+                    "t_stop": t_hi,
+                    "offset_days": float(np.interp(cj, np.arange(n_steps), offsets)),
                     "snr": float(snrs[j]),
                     "railed": bool(j in (0, n_steps - 1))})
     return out
@@ -668,9 +834,9 @@ def refine_ephemeris(t, f, period, t0, dur_days, max_drift_durations: float = 3.
     if not np.isfinite(grid).any():
         return {"success": False, "reason": "no trial ephemeris had enough in/out cadences"}
 
-    i, j = np.unravel_index(int(np.nanargmax(grid)), grid.shape)
-    best_p = float(periods[i])
-    best_t0 = float(t0_anchor + t0_rel[j])
+    (ci, cj), (i, j) = _plateau_peak(grid)
+    best_p = float(np.interp(ci, np.arange(n_period), periods))
+    best_t0 = float(t0_anchor + np.interp(cj, np.arange(n_t0), t0_rel))
     best_snr = float(grid[i, j])
 
     snr_in, _ = box_snr(t, f, period, t0_anchor, dur_days)
@@ -754,11 +920,31 @@ class FitResult:
 N_TRANSIT_PARAMS = 5   # t0 offset, period offset, log rp, log a, b
 
 
-def _unpack(theta, period0, t0_0):
-    """Split the fit vector into transit parameters and the GP's own block."""
-    t0_off, dper, log_rp, log_a, b = theta[:N_TRANSIT_PARAMS]
-    return (t0_0 + t0_off, period0 + dper, np.exp(log_rp), np.exp(log_a), b,
+def _unpack(theta, period0, t0_0, n_ref: int = 0):
+    """Split the fit vector into transit parameters and the GP's own block.
+
+    The vector holds [mid-time offset at epoch ``n_ref``, period offset, log Rp/R*, log a/R*, u_b].
+    The mid-time is fitted at the epoch nearest the middle of the data (``n_ref``) because there
+    it is nearly uncorrelated with the period; fitted at the input epoch, often hundreds of cycles
+    from the data, the two are correlated at 0.9+ and the likelihood is a thin diagonal valley.
+    Returned: the mid-time at the INPUT epoch, the period, Rp/R*, a/R*, b = u_b (1 + Rp/R*), GP block.
+    """
+    t0_off, dper, log_rp, log_a, ub = theta[:N_TRANSIT_PARAMS]
+    rp = np.exp(log_rp)
+    return (t0_0 + t0_off - n_ref * dper, period0 + dper, rp, np.exp(log_a), ub * (1.0 + rp),
             np.asarray(theta[N_TRANSIT_PARAMS:], float))
+
+
+def _anchor_epoch(t, period, t0) -> int:
+    """The transit epoch nearest the middle of the data."""
+    return int(np.round((float(np.median(t)) - t0) / period))
+
+
+def _to_ub(start):
+    """A start vector written with b in slot 4, converted to u_b = b / (1 + Rp/R*)."""
+    s = np.array(start, float)
+    s[4] = min(s[4] / (1.0 + np.exp(s[2])), UB_MAX)
+    return s
 
 
 # --------------------------------------------------------------------------
@@ -784,8 +970,12 @@ T0_HALF_CAP_DURATIONS = 1.0
 P_HALF_CAP_FRACTION = 0.02
 
 
-def _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_random, rng):
-    """Seeds for [t0 offset, period offset, log Rp/R*, log a/R*, b]."""
+def _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_random, rng, p_half=None):
+    """Seeds for [t0 offset, period offset, log Rp/R*, log a/R*, b].
+
+    With ``p_half`` (the period half-range), two more starts sit at -/+0.4 of it: with every start
+    at a period offset of exactly zero, a fit whose zero-offset point is a saddle between two
+    periods fell to whichever side round-off pushed it."""
     s_ = np.sin(np.pi * min(dur_days / period, 0.49))
     out = [np.array([0.0, 0.0, np.log(rp0), np.log(a0), 0.3])]
     for b in START_B:
@@ -801,7 +991,139 @@ def _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_random, rng):
             np.log(rp0 * rng.uniform(0.6, 1.6)),
             np.log(np.clip(a0 * rng.uniform(0.6, 1.5), a_lo, a_hi)),
             rng.uniform(0.0, 0.85)]))
+    if p_half:
+        for sgn in (-1.0, 1.0):
+            out.append(np.array([0.0, sgn * 0.4 * p_half, np.log(rp0), np.log(a0), 0.5]))
     return out
+
+
+#: Ephemeris scan that seeds the optimiser (see _grid_starts): points per axis, minima kept.
+GRID_N, GRID_KEEP = 17, 5
+#: Half-width, in grid cells, of the (mid-time, period) box each seeded start is confined to.
+BOX_CELLS = 1.5
+
+
+def _grid_starts(fun, bounds, base, bad):
+    """Starts at the best local minima of the objective on a fixed (mid-time, period) grid.
+
+    In the mid-time/period plane the likelihood of a weak or sparsely sampled signal is a field of
+    local minima a few lnL apart.  Started from the centre of the box, the optimiser reached a
+    different one of them for every 1e-12 change in the data, and the global minimum only
+    sometimes (on one 30 d candidate, 2 draws of 3).  A scan of the plane at the seed shape finds the
+    candidates directly; the optimiser then starts inside each basin, where its path is not
+    sensitive to round-off."""
+    (t_lo, t_hi), (p_lo, p_hi) = bounds[0], bounds[1]
+    if not (t_hi > t_lo and p_hi > p_lo):
+        return []
+    tg, pg = np.linspace(t_lo, t_hi, GRID_N), np.linspace(p_lo, p_hi, GRID_N)
+    G = np.full((GRID_N, GRID_N), np.inf)
+    th = np.array(base, float)
+    for i, a_ in enumerate(tg):
+        for j, b_ in enumerate(pg):
+            th[0], th[1] = a_, b_
+            try:
+                v = fun(th)
+            except Exception:  # noqa: BLE001
+                continue
+            if np.isfinite(v) and v < bad:
+                G[i, j] = v
+    pad = np.pad(G, 1, constant_values=np.inf)
+    nb = np.min([pad[1 + di:1 + di + GRID_N, 1 + dj:1 + dj + GRID_N]
+                 for di in (-1, 0, 1) for dj in (-1, 0, 1) if (di, dj) != (0, 0)], axis=0)
+    cand = [(G[i, j], i, j) for i in range(GRID_N) for j in range(GRID_N)
+            if np.isfinite(G[i, j]) and G[i, j] <= nb[i, j]]
+    out = []
+    for _, i, j in sorted(cand)[:GRID_KEEP]:
+        st = np.array(base, float)
+        st[0], st[1] = tg[i], pg[j]
+        out.append(st)
+    return out
+
+
+def _boxed_descent(fun, x, gbounds, cell, bad, maxiter=600, maxfun=4000):
+    """Optimise from ``x`` with mid-time and period confined to a small box around it, moving the
+    box when the answer leans on its wall.  Returns the result or None.
+
+    Unconfined, L-BFGS-B's first step from a seed crossed the whole ephemeris box and ended in
+    whichever distant minimum the line search happened on: the same start gave lnL -43697.9,
+    -43694.6 and -43699.5 in three round-off draws of one 25.6 d candidate, and the best minimum was
+    found by a different start each time, or not at all.  Inside a box of BOX_CELLS grid cells a
+    seed stays in its own basin."""
+    x = np.array(x, float)
+    best = None
+    for _ in range(6):
+        b = list(gbounds)
+        for i in (0, 1):
+            lo, hi = gbounds[i]
+            if hi > lo:
+                c = float(np.clip(x[i], lo, hi))
+                b[i] = (max(lo, c - BOX_CELLS * cell[i]), min(hi, c + BOX_CELLS * cell[i]))
+        try:
+            res = _minimize(fun, np.array([np.clip(v, lo, hi) for v, (lo, hi) in zip(x, b)]), b,
+                            maxiter=maxiter, maxfun=maxfun)
+        except Exception:  # noqa: BLE001
+            return best
+        if not (np.isfinite(res.fun) and res.fun < bad):
+            return best
+        if best is not None and res.fun >= best.fun - 1e-9:
+            return best
+        best = res
+        leaning = False
+        for i in (0, 1):
+            (lo, hi), (glo, ghi) = b[i], gbounds[i]
+            if hi <= lo:
+                continue
+            tol = 1e-3 * (hi - lo)
+            if (res.x[i] - lo < tol and lo > glo) or (hi - res.x[i] < tol and hi < ghi):
+                leaning = True
+        if not leaning:
+            return best
+        x = res.x
+    return best
+
+
+def _seeded_search(fun, bounds, shapes, bad, dur_days, period):
+    """The transit search: a grid scan in (mid-time, period), a confined descent from each of the
+    best cells in each starting shape, the best of those, and the ephemeris box widened once if
+    the answer sits on it.  Returns (best or None, n optimisations, bounds, widen note)."""
+    span = [bounds[0][1] - bounds[0][0], bounds[1][1] - bounds[1][0]]
+    cell = [sp / (GRID_N - 1) if sp > 0 else 0.0 for sp in span]
+    seeds = _grid_starts(fun, bounds, shapes[0], bad) or [np.array(shapes[0], float)]
+    best, n = None, 0
+    for seed in seeds:
+        for shape in shapes:
+            st = np.array(shape, float)
+            st[0], st[1] = seed[0], seed[1]
+            n += 1
+            res = _boxed_descent(fun, st, bounds, cell, bad)
+            if res is not None and (best is None or res.fun < best.fun):
+                best = res
+    if best is None:
+        return None, n, bounds, None
+    # t0 or the period on the outer bound: the ephemeris wanted more room (as _widen_if_railed)
+    widened, nb = [], list(bounds)
+    caps = (T0_HALF_CAP_DURATIONS * dur_days, P_HALF_CAP_FRACTION * period)
+    for i, name in ((0, "t0"), (1, "period")):
+        lo, hi = bounds[i]
+        sp = hi - lo
+        if sp <= 0:
+            continue
+        v = best.x[i]
+        if v - lo < 1e-3 * sp or hi - v < 1e-3 * sp:
+            half = min(WIDEN_FACTOR * 0.5 * sp, caps[i])
+            if half > 0.5 * sp * 1.0001:
+                nb[i] = (-half, half)
+                widened.append(f"{name} +/-{0.5 * sp:.3g} -> +/-{half:.3g} d")
+    if widened:
+        n += 1
+        res = _boxed_descent(fun, best.x, nb, cell, bad)
+        if res is not None and res.fun <= best.fun:
+            return res, n, nb, "railed ephemeris bound widened: " + "; ".join(widened)
+    return best, n, bounds, None
+
+
+#: Results within this much of the best objective value are polished before the best is chosen.
+MULTISTART_KEEP = 2.0
 
 
 def _multistart(fun, starts, bounds, bad, maxiter=600, maxfun=4000):
@@ -810,25 +1132,32 @@ def _multistart(fun, starts, bounds, bad, maxiter=600, maxfun=4000):
     def clip(th):
         return np.array([np.clip(v, lo, hi) for v, (lo, hi) in zip(th, bounds)])
 
-    best, n = None, 0
+    found, n = [], 0
     for theta0 in starts:
         n += 1
         try:
-            res = minimize(fun, clip(theta0), method="L-BFGS-B", bounds=bounds,
-                           options=dict(maxiter=maxiter, maxfun=maxfun))
+            res = _minimize(fun, clip(theta0), bounds, maxiter=maxiter, maxfun=maxfun, polish=False)
         except Exception:  # noqa: BLE001
             continue
-        if np.isfinite(res.fun) and res.fun < bad and (best is None or res.fun < best.fun):
-            best = res
-    if best is not None:
-        n += 1
+        if np.isfinite(res.fun) and res.fun < bad:
+            found.append(res)
+    if not found:
+        return None, n
+    # Every result that could still be the best is polished to its own optimum before they are
+    # compared: unpolished, two starts in the same basin differ by more than two basins can, and
+    # which one "won" was decided by round-off.
+    floor = min(r.fun for r in found)
+    best = None
+    for res in found:
+        if res.fun > floor + MULTISTART_KEEP:
+            continue
         try:
-            res = minimize(fun, clip(best.x), method="L-BFGS-B", bounds=bounds,
-                           options=dict(maxiter=maxiter, maxfun=maxfun))
-            if np.isfinite(res.fun) and res.fun < best.fun:
-                best = res
+            z, fz = _polish(res.g, res.z, res.fun - res.f_ref)
+            res.x, res.fun = res.to_x(z), float(fz + res.f_ref)
         except Exception:  # noqa: BLE001
             pass
+        if best is None or res.fun < best.fun:
+            best = res
     return best, n
 
 
@@ -853,8 +1182,7 @@ def _widen_if_railed(fun, best, bounds, dur_days, period, bad, tol=1e-3):
     if not widened:
         return best, bounds, None
     try:
-        res = minimize(fun, best.x, method="L-BFGS-B", bounds=nb,
-                       options=dict(maxiter=600, maxfun=4000))
+        res = _minimize(fun, best.x, nb, maxiter=600, maxfun=4000)
     except Exception:  # noqa: BLE001
         return best, bounds, None
     if np.isfinite(res.fun) and res.fun < bad and res.fun <= best.fun:
@@ -936,11 +1264,13 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
     # way, to b ~ 1.2 with depths of 8%.
     if rho_star and rho_star > 0:
         a0 = a_over_rs(period, rho_star)
+        ln_a_prior = float(np.log(a0))
         a_lo = max(2.0, a0 / A_RS_TOLERANCE_LONG)
         a_hi = min(300.0, a0 * A_RS_TOLERANCE)
         a_bound_source = (f"stellar density {rho_star:.3f} g/cm3, "
                           f"/{A_RS_TOLERANCE_LONG:g} to x{A_RS_TOLERANCE:g}")
     else:
+        ln_a_prior = None
         s_ = np.sin(np.pi * dur_days / period)    # invert the duration at b = 0
         a0 = float((1 + rp0) / s_) if 0 < s_ < 1 else 15.0
         a_lo, a_hi = 2.0, 300.0
@@ -981,10 +1311,11 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         max(max_drift_durations * dur_days * period / baseline, 1e-6),
         0.01 * period)
     t0_half = 0.5 * dur_days
+    n_ref = _anchor_epoch(t, period, t0)
 
-    def nll(theta):
-        t0_i, per_i, rp_i, a_i, b_i, gp_i = _unpack(theta, period, t0)
-        if per_i <= 0 or a_i <= 1.0 or b_i >= 1.0 + rp_i:
+    def nll_data(theta):
+        t0_i, per_i, rp_i, a_i, b_i, gp_i = _unpack(theta, period, t0, n_ref)
+        if per_i <= 0 or a_i <= 1.0:
             return 1e10
         try:
             model = transit_model(t, t0_i, per_i, rp_i, a_i, b_i, u=u,
@@ -994,23 +1325,31 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
             return 1e10
         return -ll if np.isfinite(ll) else 1e10
 
+    def nll(theta):
+        v = nll_data(theta)
+        if ln_a_prior is None or v >= 1e9:
+            return v
+        return v + 0.5 * ((theta[3] - ln_a_prior) / A_RS_PRIOR_SIGMA) ** 2
+
     bounds = [(-t0_half, t0_half), (-p_half, p_half),
               (np.log(0.002), np.log(0.6)), (np.log(a_lo), np.log(a_hi)),
-              (0.0, B_MAX)] + gp_bounds
+              (0.0, UB_MAX)] + gp_bounds
 
     rng = np.random.default_rng(20260921)
-    tr = _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_starts - 3, rng)
+    tr = [_to_ub(s) for s in
+          _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_starts - 3, rng, p_half=p_half)]
     starts = [np.concatenate([s, gp_x0 if k <= 5 else
                               gp_x0 * rng.uniform(0.97, 1.03, gp_x0.size)])
               for k, s in enumerate(tr)]
-
-    best, n_opt = _multistart(nll, starts, bounds, 1e9)
+    # the shapes each seeded descent starts from: the seed, a high impact parameter, grazing
+    shapes = [starts[0], starts[3], starts[5]]
+    best, n_opt, bounds, widen_note = _seeded_search(nll, bounds, shapes, 1e9, dur_days, period)
     if best is None:
         out.reason = "every optimisation start failed"
         return out
-    best, bounds, widen_note = _widen_if_railed(nll, best, bounds, dur_days, period, 1e9)
+    starts = shapes
 
-    t0_f, per_f, rp_f, a_f, b_f, gp_f = _unpack(best.x, period, t0)
+    t0_f, per_f, rp_f, a_f, b_f, gp_f = _unpack(best.x, period, t0, n_ref)
     fitted = (spec if is_segmented(spec) else
               GPSpec(kind=spec.kind, names=spec.names, values=gp_f,
                      bounds=spec.bounds, success=True, detail=dict(spec.detail)))
@@ -1019,7 +1358,7 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
     out.period, out.t0 = float(per_f), float(t0_f)
     out.rp_rs, out.a_rs, out.b = float(rp_f), float(a_f), float(b_f)
     out.gp = fitted
-    out.logl = float(-best.fun)
+    out.logl = float(-nll_data(best.x))        # the data's likelihood, without the a/R* prior
     out.n_starts = len(starts)
 
     # Depth as the model's actual minimum, not rp^2: limb darkening and a
@@ -1045,14 +1384,13 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
             # no-transit likelihood is a single evaluation
             out.logl_no_transit = float(-nll_flat(gp_f))
         else:
-            r0 = minimize(nll_flat, gp_f, method="L-BFGS-B", bounds=gp_bounds,
-                          options=dict(maxiter=300))
+            r0 = _minimize(nll_flat, gp_f, gp_bounds, maxiter=300)
             out.logl_no_transit = float(-r0.fun)
         out.delta_logl = float(out.logl - out.logl_no_transit)
     except Exception:  # noqa: BLE001
         pass
 
-    out.errors = _hessian_errors(nll, best.x, bounds, period, t0, spec)
+    out.errors = _hessian_errors(nll, best.x, bounds, period, t0, spec, n_ref=n_ref)
     out.detail = {
         "gp_prior": spec.to_dict(gp_x0),
         "gp_fitted": fitted.to_dict(),
@@ -1067,6 +1405,10 @@ def joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         "ephemeris_bounds_widened": widen_note,
         "converged": bool(best.success),
         "railed": _railed(best.x, bounds, spec),
+        "anchor_epoch": int(n_ref),
+        "a_rs_prior": (None if ln_a_prior is None else
+                       {"ln_a": ln_a_prior, "sigma": A_RS_PRIOR_SIGMA,
+                        "pull_sigma": float((np.log(a_f) - ln_a_prior) / A_RS_PRIOR_SIGMA)}),
     }
     return out
 
@@ -1091,12 +1433,16 @@ def _railed(x, bounds, spec: GPSpec, tol=1e-3) -> list:
             continue
         if name == "b" and lo == 0.0 and v - lo < tol * span and not hi - v < tol * span:
             continue
+        if name == "b" and hi == UB_MAX:
+            # u_b at its top is b = 1 + Rp/R*, the edge of any eclipse at all: the same wall the
+            # fit met as a penalty before the reparameterisation, when it was not called railed
+            continue
         if v - lo < tol * span or hi - v < tol * span:
             out.append(name)
     return out
 
 
-def _hessian_errors(nll, x, bounds, period0, t0_0, spec: GPSpec) -> dict:
+def _hessian_errors(nll, x, bounds, period0, t0_0, spec: GPSpec, n_ref: int = 0) -> dict:
     """1-sigma parameter errors, by whichever method actually works.
 
     Point estimates with no uncertainties were a real gap in the previous
@@ -1176,11 +1522,22 @@ def _hessian_errors(nll, x, bounds, period0, t0_0, spec: GPSpec) -> dict:
                               "likelihood profile did not bracket 1 sigma"}
 
     _, _, rp_f, a_f, _, _ = _unpack(x, period0, t0_0)
+    # The fitted mid-time is the one at epoch n_ref; the reported t0 is at the input epoch,
+    # t0 = t0_anchor - n_ref * P, so its error carries the period's.
+    if cov is not None:
+        v_t0 = cov[0, 0] + n_ref ** 2 * cov[1, 1] - 2 * n_ref * cov[0, 1]
+        c_t0p = cov[0, 1] - n_ref * cov[1, 1]
+    else:
+        v_t0 = sig[0] ** 2 + (n_ref * sig[1]) ** 2
+        c_t0p = None
+    sig_t0 = float(np.sqrt(v_t0)) if np.isfinite(v_t0) and v_t0 > 0 else float(sig[0])
     out = {
         "method": method,
-        "t0": float(sig[0]), "period": float(sig[1]),
+        "t0": sig_t0, "period": float(sig[1]),
+        "t0_at_anchor_epoch": float(sig[0]), "anchor_epoch": int(n_ref),
         "rp_rs": float(sig[2] * rp_f), "a_rs": float(sig[3] * a_f),
-        "b": float(sig[4]),
+        # the fitted quantity is u_b = b / (1 + Rp/R*); the Rp/R* term is second order here
+        "b": float(sig[4] * (1.0 + rp_f)),
         # d(depth)/d(log rp) = 2 rp^2, to first order and ignoring the limb
         # darkening and impact-parameter terms; adequate beside a depth that
         # is itself quoted to three figures
@@ -1189,6 +1546,8 @@ def _hessian_errors(nll, x, bounds, period0, t0_0, spec: GPSpec) -> dict:
     if cov is not None:
         var = np.diag(cov)
         out["correlation_t0_period"] = (
+            float(c_t0p / np.sqrt(v_t0 * var[1])) if v_t0 * var[1] > 0 else None)
+        out["correlation_t0_period_at_anchor_epoch"] = (
             float(cov[0, 1] / np.sqrt(var[0] * var[1])) if var[0] * var[1] > 0 else None)
         out["correlation_rp_b"] = (
             float(cov[2, 4] / np.sqrt(var[2] * var[4])) if var[2] * var[4] > 0 else None)
@@ -1410,6 +1769,7 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
 
     if rho_star and rho_star > 0:
         a0 = a_over_rs(period, rho_star)
+        ln_a_prior = float(np.log(a0))
         a_lo = max(2.0, a0 / A_RS_TOLERANCE_LONG)
         a_hi = min(300.0, a0 * A_RS_TOLERANCE)
         a_bound_source = f"stellar density {rho_star:.3f} g/cm3"
@@ -1418,6 +1778,7 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         a0 = float((1 + rp0) / s_) if 0 < s_ < 1 else 15.0
         a_lo, a_hi = 2.0, 300.0
         a_bound_source = "unbounded (no stellar density available)"
+        ln_a_prior = None
     a0 = float(np.clip(a0, a_lo, a_hi))
 
     baseline = max(float(np.ptp(t)), period)
@@ -1425,13 +1786,20 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         max(max_drift_durations * dur_days * period / baseline, 1e-6),
         0.01 * period)
 
+    n_ref = _anchor_epoch(t, period, t0)
+
     def chi2(theta):
-        t0_off, dper, log_rp, log_a, b = theta
-        per_i, rp_i, a_i = period + dper, np.exp(log_rp), np.exp(log_a)
-        if per_i <= 0 or a_i <= 1.0 or b >= 1.0 + rp_i:
+        v = chi2_data(theta)
+        if ln_a_prior is None or v >= 1e11:
+            return v
+        return v + ((theta[3] - ln_a_prior) / A_RS_PRIOR_SIGMA) ** 2      # see A_RS_PRIOR_SIGMA
+
+    def chi2_data(theta):
+        t0_i, per_i, rp_i, a_i, b, _ = _unpack(theta, period, t0, n_ref)
+        if per_i <= 0 or a_i <= 1.0:
             return 1e12
         try:
-            model = transit_model(t, t0 + t0_off, per_i, rp_i, a_i, b, u=u,
+            model = transit_model(t, t0_i, per_i, rp_i, a_i, b, u=u,
                                   exp_time_days=exp_time_days)
         except Exception:  # noqa: BLE001 - infeasible geometry
             return 1e12
@@ -1452,25 +1820,27 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
 
     bounds = [(-0.5 * dur_days, 0.5 * dur_days), (-p_half, p_half),
               (np.log(0.002), np.log(0.6)), (np.log(a_lo), np.log(a_hi)),
-              (0.0, B_MAX)]
+              (0.0, UB_MAX)]
 
     rng = np.random.default_rng(20260921)
-    starts = _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_starts - 3, rng)
-
-    best, n_opt = _multistart(chi2, starts, bounds, 1e11)
+    starts = [_to_ub(s) for s in
+              _transit_starts(period, dur_days, rp0, a0, a_lo, a_hi, n_starts - 3, rng, p_half=p_half)]
+    shapes = [starts[0], starts[3], starts[5]]
+    best, n_opt, bounds, widen_note = _seeded_search(chi2, bounds, shapes, 1e11, dur_days, period)
     if best is None:
         out.reason = "every optimisation start failed"
         return out
-    best, bounds, widen_note = _widen_if_railed(chi2, best, bounds, dur_days, period, 1e11)
+    starts = shapes
 
-    t0_off, dper, log_rp, log_a, b_f = best.x
-    per_f, rp_f, a_f = period + dper, float(np.exp(log_rp)), float(np.exp(log_a))
-    t0_f = t0 + t0_off
+    t0_off, dper, log_rp, log_a, ub_f = best.x
+    t0_f, per_f, rp_f, a_f, b_f, _ = _unpack(best.x, period, t0, n_ref)
+    rp_f, a_f = float(rp_f), float(a_f)
 
     out.success = True
     out.period, out.t0 = float(per_f), float(t0_f)
     out.rp_rs, out.a_rs, out.b = rp_f, a_f, float(b_f)
-    out.logl = float(-0.5 * best.fun)
+    chi2_best = chi2_data(best.x)                  # the data's chi2, without the a/R* prior
+    out.logl = float(-0.5 * chi2_best)
     out.n_starts = len(starts)
 
     fine = np.linspace(t0_f - 0.6 * dur_days, t0_f + 0.6 * dur_days, 601)
@@ -1479,12 +1849,12 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
     out.t14_h = float(duration_t14(per_f, a_f, rp_f, b_f) * 24.0)
 
     # the same windows and baselines with no transit at all
-    flat = chi2(np.array([t0_off, dper, np.log(0.002), log_a, b_f]))
+    flat = chi2_data(np.array([t0_off, dper, np.log(0.002), log_a, ub_f]))
     out.logl_no_transit = float(-0.5 * flat)
     out.delta_logl = float(out.logl - out.logl_no_transit)
 
     out.errors = _hessian_errors(lambda th: 0.5 * chi2(th), best.x, bounds,
-                                 period, t0, out.gp)
+                                 period, t0, out.gp, n_ref=n_ref)
     n_in = sum(int((np.abs(ph[sel]) < 0.5 * dur_days).sum()) for sel, _, _ in windows)
     out.detail = {
         "method": "local polynomial baselines, fitted simultaneously",
@@ -1500,7 +1870,7 @@ def local_joint_fit(t, f, err, period, t0, dur_days, u=(0.42, 0.22),
         "n_in_transit": n_in,
         "n_optimisations": int(n_opt),
         "ephemeris_bounds_widened": widen_note,
-        "chi2": float(best.fun),
+        "chi2": float(chi2_best),
         "converged": bool(best.success),
         "railed": _railed(best.x, bounds, out.gp),
     }
