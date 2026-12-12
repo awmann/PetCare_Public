@@ -830,6 +830,11 @@ def _plot_lightcurve_sectors(ctx, r, lc, p, sec, meas, per_sector, period, t0, d
     return save(fig, ctx.plot_path("lightcurve_sectors"))
 
 
+#: frame colors of the individual-transit rows, by epoch parity
+C_EVEN_EPOCH = "#1f5fbf"
+C_ODD_EPOCH = "#2e9d4f"
+
+
 def _plot_transits(ctx, r, lc, p, sec, meas, per_sector, period, t0, dur):
     ep = ephem.epoch_number(p.t, period, t0)
     dt = (p.t - ephem.transit_time(ep, period, t0)) * 24.0
@@ -867,9 +872,17 @@ def _plot_transits(ctx, r, lc, p, sec, meas, per_sector, period, t0, dur):
             a_.axvspan(-dur * 12, dur * 12, color=C_BAD, alpha=0.12)
             a_.tick_params(labelsize=6)
         s = int(sec[m][0]) if m.any() else -1
-        a0.set_ylabel(f"E{e}\nS{s}", fontsize=7)
+        # Frame each row by epoch parity, so a signal at twice the true period
+        # (every other transit empty, or alternating depths) shows at a glance.
+        c_par = C_EVEN_EPOCH if int(e) % 2 == 0 else C_ODD_EPOCH
+        for a_ in (a0, a1):
+            for sp in a_.spines.values():
+                sp.set_visible(True)
+                sp.set_color(c_par)
+                sp.set_linewidth(1.8)
+        a0.set_ylabel(f"E{e}\nS{s}", fontsize=7, color=c_par, fontweight="bold")
     ax[0, 0].set_title("before detrending: flux and variability model", fontsize=9)
-    ax[0, 1].set_title("after detrending", fontsize=9)
+    ax[0, 1].set_title("after detrending  (frame: blue = even epoch, green = odd epoch)", fontsize=9)
     ax[-1, 0].set_xlabel("hours from predicted mid-transit")
     ax[-1, 1].set_xlabel("hours from predicted mid-transit")
     total = len(cover)

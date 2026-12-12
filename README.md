@@ -115,7 +115,7 @@ line width; this is the regime PetCare is built for.
 ![DS Tuc A c light curve by sector](docs/images/dstuc_c_lightcurve_sectors.png)
 
 **Each transit, before and after removing the variability** (`pc-phasecurve`; the four
-best-covered of thirteen shown).
+best-covered of fourteen shown; frame color gives the epoch parity, blue even and green odd).
 
 ![DS Tuc A c individual transits](docs/images/dstuc_c_transits_individual.png)
 
