@@ -47,14 +47,15 @@ from ..stellar import (
 )
 
 TEST = "duration"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 #: Required eccentricity above which the duration is worth a human's attention.
 #: Young multis are not expected to be this eccentric, but nor is this a cut.
 ECC_FLAG = 0.4
 
 #: T14 at least this many times the longest a central transit of a circular
-#: orbit allows FAILS (0.2.0).  Among our eye-vetted survey candidates the
+#: orbit allows gets its own FLAG text (a FAIL in 0.2.0, a FLAG since 0.3.0).
+#: Among our eye-vetted survey candidates the
 #: planet-like and known ones reach 1.11 at most; at 2 or more there are none
 #: of 53, and what is there is variability or a dip-like event the fit grew into.
 DURATION_FAIL_RATIO = 2.0
@@ -82,7 +83,8 @@ CEILING_REFERENCE_AGE_MYR = 10.0
 CEILING_AGE_INDEX = -0.15
 CEILING_MIN_RJUP, CEILING_MAX_RJUP = 1.3, 3.5
 
-#: How far above the ceiling before refuting rather than flagging.  The radius
+#: How far above the ceiling before the flag says "not a planet at any age"
+#: (this refuted in 0.2.0; since 0.3.0 it only flags).  The radius
 #: is a product of the catalogue stellar radius, so the margin has to absorb a
 #: badly wrong R*, and the ceiling is soft: young low-mass planets can be far
 #: more inflated than it allows.  At 2.0 a 40 Myr companion must exceed about
@@ -228,6 +230,13 @@ def run(ctx: cli.Context) -> Result:
     # rested on the search's depth because the fit had not converged (2026-11-05).
     depth_unverified = bool(getattr(ctx, "depth_unverified", False))
     r.metrics["depth_unverified"] = depth_unverified
+    # 0.3.0: nothing here refutes.  Both conditions below used to FAIL; the radius
+    # one rested on a hand-drawn ceiling (pc_companion makes the size argument
+    # from an evolutionary grid), and the duration one cannot be reached once
+    # the fit bounds a/R* by the stellar density.  They flag, and the two ratios
+    # are kept as metrics for anything that wants to score on them.
+    r.metrics["duration_over_max"] = float(t14_days / t_max) if t_max else None
+    r.metrics["radius_over_ceiling"] = float(rp_rj / ceiling) if rp_rj is not None else None
     radius_impossible = (
         rp_rj is not None
         and not depth_unverified
@@ -238,7 +247,7 @@ def run(ctx: cli.Context) -> Result:
     if not ok:
         r.inconclusive("self-check failed: " + r.self_check["detail"])
     elif radius_impossible:
-        r.fail(f"the companion is {rp_rj:.1f} Jupiter radii, which is not a "
+        r.flag(f"the companion is {rp_rj:.1f} Jupiter radii, which is not a "
                f"planet at any age: above about "
                f"{ceiling:.1f} Rjup at this age degeneracy caps the "
                f"radius, so brown dwarfs and low-mass stars all sit near 1 "
@@ -249,7 +258,7 @@ def run(ctx: cli.Context) -> Result:
                f"planetary. T14 = {t14_h:.2f} h against "
                f"{t_min * 24:.2f}-{t_max * 24:.2f} h allowed.{rv}")
     elif t_max and t14_days >= DURATION_FAIL_RATIO * t_max:
-        r.fail(f"T14 = {t14_h:.2f} h is {t14_days / t_max:.1f}x the longest a central "
+        r.flag(f"T14 = {t14_h:.2f} h is {t14_days / t_max:.1f}x the longest a central "
                f"transit allows ({t_max * 24:.2f} h for rho* = {rho_star:.3f} g/cm3): "
                f"no plausible eccentricity or radius error makes a transit this long"
                + (f" (it would take e >= {ecc_req:.2f})" if ecc_req is not None else "")

@@ -158,7 +158,7 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 | `pc-depths` | are the per-epoch depths mutually consistent, and does one epoch carry the detection? |
 | `pc-oddeven` | do odd and even transits have the same depth? |
 | `pc-secondary` | is there a secondary eclipse at *any* phase? ellipsoidal or beaming signal? |
-| `pc-duration` | is the duration physical for this star's density? |
+| `pc-duration` | is the duration physical for this star's density? (flags only; never refutes) |
 | `pc-shape` | is the ingress fraction planet-like, or V-shaped and grazing? |
 | `pc-companion` | at this age, is the radius a planet, a brown dwarf, or a star? |
 | `pc-rotation` | is the period a harmonic of the rotation period? |

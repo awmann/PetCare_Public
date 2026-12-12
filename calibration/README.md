@@ -7,10 +7,13 @@ on real false positives.
 
 ## The samples
 
-**Known planets:** `samples/known_young_planets.csv` lists 45 published young transiting
-planets on 31 hosts, all confirmed on the NASA Exoplanet Archive. The table is in the
-format `petcare --candidates` reads, with the ephemerides we ran (not refreshed from the
-archive; see below), plus radius, age and `truth = planet`.
+**Known planets:** `samples/known_young_planets.csv` lists 56 published young transiting
+planets on 38 hosts (age cutoff about 500 Myr), all confirmed on the NASA Exoplanet
+Archive. The table is in the format `petcare --candidates` reads, with the ephemerides we
+ran (not refreshed from the archive; see below), plus radius, age and `truth = planet`.
+The last 12 rows (Kepler-1627 b through HD 73583 c) were added later with the archive's
+ephemerides as published, not refit; Kepler-1627's age is that of the δ Lyr cluster, not
+the archive's. KOI-7368 b was dropped because its TESS signal looks contaminated.
 
 **False positives:** bring your own. Any candidate table with a `truth` column will do.
 Rows whose truth is `false_positive` or `likely_false_positive` are scored (change this
