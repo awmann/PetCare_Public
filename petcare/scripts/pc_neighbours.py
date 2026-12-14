@@ -1,6 +1,6 @@
 """pc_neighbours -- which nearby star could reproduce this depth?
 
-A cone search of Gaia DR3 and the TIC around the target, turned into the only
+A cone search of Gaia (DR4 since 0.2.0) and the TIC around the target, turned into the only
 question that matters for a blend: **how deep would that star have to eclipse
 to produce the depth we see?**
 
@@ -17,8 +17,8 @@ Two numbers a human actually needs come out of this: the **closest** viable
 neighbour and the **brightest** one, and the separation a ground-based image
 would have to resolve to rule them out.
 
-Positions are propagated from Gaia's 2016.0 epoch to the epoch of the
-observation.  A nearby high-proper-motion star can move 2.5 arcseconds over a nine-year baseline -- more
+Positions are propagated from each Gaia row's reference epoch (2017.5 in DR4,
+2016.0 in DR3) to the epoch of the observation.  A nearby high-proper-motion star can move 2.5 arcseconds over a nine-year baseline -- more
 than a TESS pixel -- so a neighbour list built at the catalogue epoch puts the
 contaminating star in the wrong place.
 
@@ -34,6 +34,20 @@ requires 20%.  The approximation is still stated in the result and in
 near a decision threshold belongs in pc_centroid.  Without an aperture mask
 the test falls back to a total-flux fraction and says so.
 
+**Gaia DR4 (0.2.0).**  The neighbour list is DR4's ``gaia_source``.  Each
+neighbour now carries Gaia's own binary and variability flags
+(``non_single_star``, the source-environment flag, the variability class), and
+a viable neighbour that Gaia calls an eclipsing binary is named in the reason
+with its period: that is the false positive this test exists to find.  The
+rule that decides the status is unchanged.  0.3.0: every viable neighbour, and the target, is looked
+up in all of DR4's binarity tables (``catalogs.gaia_binarity``); a viable
+neighbour Gaia solved as a binary is named with Gaia's period, and
+``gaia_period_match`` is true when that period is the candidate's (or half or
+twice it) -- a nearby or hierarchical eclipsing binary.  A neighbour that is a
+bound companion of the target (Gaia resolved pair) is marked ``bound_to_target``.  DR4 detections that did not make
+``gaia_source`` are listed under ``unconfirmed_detections`` for a human and
+are not used: most are artefacts (see ``catalogs.gaia_unconfirmed``).
+
     python -m petcare.scripts.pc_neighbours --tic 410214986 --depth 2936
 """
 
@@ -48,7 +62,7 @@ from ..plotting import C_ALT, C_BAD, C_MODEL, annotate_status, figure, save
 from ..result import Result
 
 TEST = "neighbours"
-VERSION = "0.1.4"
+VERSION = "0.3.0"
 
 #: Cone radius.  Wide enough to reach every star whose PRF wings can land in a
 #: TESS aperture; the depth requirement removes the irrelevant ones.
@@ -69,6 +83,9 @@ UNRESOLVABLE_ARCSEC = 1.0
 #: arcsec, 6 mag at 4.  The 2026-10-27 audit found 7.6 arcsec / 4.5 mag
 #: neighbour marked resolvable with no magnitude check at all.
 GROUND_CONTRAST_MAG_PER_ARCSEC = 2.0
+#: Radius of the list of DR4 detections that are not in gaia_source.
+UNCONFIRMED_RADIUS_ARCSEC = 10.0
+
 #: Wide-field surveys (ATLAS 1.86 arcsec pixels, ZTF ~2 arcsec seeing) blend
 #: anything inside SURVEY_BLEND_ARCSEC, and a neighbour inside
 #: SURVEY_CONFUSION_ARCSEC of a target at least SURVEY_CONFUSION_DMAG brighter
@@ -159,6 +176,9 @@ def run(ctx: cli.Context) -> Result:
     except Exception as exc:  # noqa: BLE001 - an archive outage is not a verdict
         gaia = []
         r.provenance.setdefault("notes", []).append(f"Gaia cone failed: {exc}")
+    for note in catalogs.fallback_notes():
+        if note not in r.provenance.setdefault("notes", []):
+            r.provenance["notes"].append(note)
     try:
         tic = catalogs.tic_cone(ra, dec, radius)
     except Exception as exc:  # noqa: BLE001
@@ -201,27 +221,26 @@ def run(ctx: cli.Context) -> Result:
     target_row, target_reason = _find_target_row(
         gaia, ctx.target.gaia_dr3, star.gaia_dr3, ra=ra, dec=dec)
     if target_row is not None:
-        ra_e, dec_e = catalogs.propagate(
-            float(target_row["ra"]), float(target_row["dec"]),
-            target_row.get("pmra"), target_row.get("pmdec"), to_epoch=epoch)
+        ra_e, dec_e = catalogs.propagate_row(target_row, to_epoch=epoch)
     else:
         ra_e, dec_e = ra, dec
     target_sid = target_row.get("source_id") if target_row else None
 
     neighbours = []
+    rows_by_id = {}
     approximated_tmag = 0
     for row in (gaia or []):
         sid = row.get("source_id")
         if target_sid is not None and sid == target_sid:
             continue          # the target itself
-        n_ra, n_dec = catalogs.propagate(
-            float(row["ra"]), float(row["dec"]), row.get("pmra"),
-            row.get("pmdec"), to_epoch=epoch)
+        n_ra, n_dec = catalogs.propagate_row(row, to_epoch=epoch)
         sep, dra, ddec = catalogs.separation_arcsec(ra_e, dec_e, n_ra, n_dec)
         sep = float(sep)
         if sep < 0.2 and target_sid is None:
             continue          # no Gaia id to match on; fall back to position
-        tmag = tmag_by_gaia.get(int(sid)) if sid else None
+        # the TIC's GAIA column is a DR2 id: match on the row's own id or its DR3 one
+        tmag = next((tmag_by_gaia[i] for i in sorted(catalogs.row_ids(row))
+                     if i in tmag_by_gaia), None)
         tmag_approx = tmag is None
         if tmag_approx:
             tmag = catalogs.gaia_g_to_tmag(row.get("phot_g_mean_mag"),
@@ -244,8 +263,23 @@ def run(ctx: cli.Context) -> Result:
         share = num / (f_t + num) if (f_t + num) > 0 else 0.0
         d_req = aperture_dip / share if share > 0 else np.inf
 
+        is_dr4 = row.get("gaia_release") == "dr4"
+        if sid:
+            rows_by_id[int(sid)] = row
+        nss = catalogs.nss_labels(row.get("non_single_star"))
+        var_class = str(row.get("phot_variable_best_class") or "") or None
         neighbours.append({
-            "gaia_dr3": int(sid) if sid else None,
+            # gaia_id is the id in the release used; gaia_dr3 stays the DR3 id (None for a
+            # DR4 source with no DR3 counterpart), which is what older records and the TIC hold
+            "gaia_id": int(sid) if sid else None,
+            "gaia_release": row.get("gaia_release") or "dr3",
+            "gaia_dr3": (row.get("dr3_source_id") if is_dr4 else (int(sid) if sid else None)),
+            "non_single_star": nss,
+            "gaia_eclipsing_binary": bool("eclipsing binary" in nss
+                                          or (var_class or "").upper() in ("ECL", "ECLIPSING_BINARY")),
+            "sea_environment": catalogs.SEA_ENV.get(row.get("sea_env_flag")),
+            "variable_class": var_class,
+            "duplicated_source": row.get("duplicated_source"),
             "sep_arcsec": sep, "dra_arcsec": float(dra), "ddec_arcsec": float(ddec),
             "position_angle_deg": float(np.degrees(np.arctan2(dra, ddec)) % 360),
             "g_mag": row.get("phot_g_mean_mag"), "bp_rp": row.get("bp_rp"),
@@ -294,13 +328,55 @@ def run(ctx: cli.Context) -> Result:
     closest = viable[0] if viable else None
     brightest = min(viable, key=lambda n: n["tmag"]) if viable else None
 
+    # ---- Gaia's own binaries among the viable neighbours (DR4) ------------
+    binary_viable, bound = _gaia_binaries(viable, rows_by_id, target_row, ctx.candidate.period, r)
+    eb_viable = [n for n in viable if n.get("gaia_eclipsing_binary")
+                 or any(f["key"] in ("vari_eclipsing_binary", "vari_class_ecl") or
+                        "clips" in f["text"] for f in n.get("gaia_binarity") or [])]
+    period_matches = [n for n in binary_viable
+                      if any(f.get("period_matches_candidate") for f in n["gaia_binarity"])]
+    # DR4 detections near the target that are not in gaia_source: context only
+    unconfirmed = []
+    if catalogs.GAIA_RELEASE == "dr4":
+        try:
+            for u in catalogs.gaia_unconfirmed(ra_e, dec_e, UNCONFIRMED_RADIUS_ARCSEC):
+                u_sep, u_dra, u_ddec = catalogs.separation_arcsec(
+                    ra_e, dec_e, float(u["ra"]), float(u["dec"]))
+                unconfirmed.append({
+                    "gaia_id": int(u["source_id"]), "sep_arcsec": float(u_sep),
+                    "position_angle_deg": float(np.degrees(np.arctan2(u_dra, u_ddec)) % 360),
+                    "g_mag": u.get("g_mag"), "matched_transits": u.get("matched_transits"),
+                    "quality_flag": u.get("quality_flag")})
+            unconfirmed.sort(key=lambda u: u["sep_arcsec"])
+        except Exception as exc:  # noqa: BLE001 - context only
+            r.provenance.setdefault("notes", []).append(
+                f"Gaia DR4 unconfirmed-detection list failed: {exc}")
+
     r.set_noise(None, "not applicable: this is a catalogue test",
                 depth_used_ppm=float(depth))
     r.metrics.update({
         "n_gaia_in_cone": len(gaia), "n_tic_in_cone": len(tic),
+        "gaia_release": (gaia[0].get("gaia_release") or "dr3") if gaia else catalogs.GAIA_RELEASE,
+        "n_viable_gaia_eclipsing_binaries": len(eb_viable),
+        "n_viable_gaia_binaries": len(binary_viable),
+        "viable_gaia_binaries": [
+            {"gaia_id": n["gaia_id"], "sep_arcsec": n["sep_arcsec"], "tmag": n["tmag"],
+             "required_eclipse_depth": n["required_eclipse_depth"], "bound_to_target": n.get("bound_to_target", False),
+             "findings": [f for f in n["gaia_binarity"] if f["strength"] == "solved"]}
+            for n in binary_viable],
+        "gaia_period_match": bool(period_matches),
+        "n_bound_companions": len(bound),
+        "n_neighbours_gaia_non_single": sum(bool(n["non_single_star"]) for n in neighbours),
+        "unconfirmed_detections": unconfirmed[:20],
+        "unconfirmed_detections_note": (
+            f"Gaia DR4 detections within {UNCONFIRMED_RADIUS_ARCSEC:.0f} arcsec that are not in "
+            f"gaia_source. Mostly artefacts and one-transit detections, with no proper motion "
+            f"(positions are at 2017.5, the target's at the observation epoch). Not used."),
         "cone_radius_arcsec": radius,
         "epoch_jyear": float(epoch),
-        "target_gaia_dr3": int(target_sid) if target_sid else None,
+        "target_gaia_id": int(target_sid) if target_sid else None,
+        "target_gaia_dr3": ((target_row.get("dr3_source_id") if target_row.get("gaia_release") == "dr4"
+                             else int(target_sid)) if target_row else None),
         "target_identified_by": target_reason,
         "target_position_at_epoch": [float(ra_e), float(dec_e)],
         "target_proper_motion_arcsec": _f(
@@ -322,8 +398,11 @@ def run(ctx: cli.Context) -> Result:
     })
 
     # ---- self-check -------------------------------------------------------
-    checks, ok = [f"{len(gaia)} Gaia and {len(tic)} TIC sources within "
-                  f"{radius:.0f} arcsec"], True
+    checks, ok = [f"{len(gaia)} {r.metrics['gaia_release'].upper()} Gaia and {len(tic)} TIC "
+                  f"sources within {radius:.0f} arcsec"], True
+    if unconfirmed:
+        checks.append(f"{len(unconfirmed)} unconfirmed DR4 detection(s) within "
+                      f"{UNCONFIRMED_RADIUS_ARCSEC:.0f} arcsec, not used")
     checks.append(f"target row {target_reason}")
     if target_sid is None:
         checks.append("the target's own Gaia row was not identified, so it "
@@ -372,12 +451,12 @@ def run(ctx: cli.Context) -> Result:
         bits = [f"{len(viable)} neighbour(s) could produce {depth:.0f} ppm "
                 f"({len(easy)} without needing a near-total eclipse)"]
         if closest:
-            bits.append(f"closest is Gaia DR3 {closest['gaia_dr3']} at "
+            bits.append(f"closest is {_gaia_name(closest)} at "
                         f"{closest['sep_arcsec']:.1f} arcsec, T = "
                         f"{closest['tmag']:.1f}, needing a "
                         f"{closest['required_eclipse_depth']:.0%} eclipse")
         if brightest and brightest is not closest:
-            bits.append(f"brightest is Gaia DR3 {brightest['gaia_dr3']} at "
+            bits.append(f"brightest is {_gaia_name(brightest)} at "
                         f"{brightest['sep_arcsec']:.1f} arcsec, T = "
                         f"{brightest['tmag']:.1f}")
         if unres:
@@ -385,6 +464,17 @@ def run(ctx: cli.Context) -> Result:
                         f"to be resolved from the ground (inside "
                         f"{UNRESOLVABLE_ARCSEC:.0f} arcsec, or too faint beside the "
                         f"target)")
+        if period_matches:
+            bits.insert(0, "GAIA PERIOD MATCH: " + "; ".join(
+                f"{_gaia_name(n)} at {n['sep_arcsec']:.1f} arcsec has "
+                + ", ".join(f["text"] for f in n["gaia_binarity"] if f.get("period_matches_candidate"))
+                for n in period_matches[:2]))
+        others = [n for n in binary_viable if n not in period_matches]
+        if others:
+            bits.append(f"{len(others)} viable neighbour(s) are binaries in Gaia: " + "; ".join(
+                f"{_gaia_name(n)} at {n['sep_arcsec']:.1f} arcsec ("
+                + ", ".join(f["text"] for f in n["gaia_binarity"] if f["strength"] == "solved")[:160] + ")"
+                for n in others[:3]))
         r.flag("; ".join(bits) + f". {approx_note}")
 
     if ctx.make_plots:
@@ -399,22 +489,23 @@ def _find_target_row(gaia, *gaia_ids, ra=None, dec=None):
     """The target's own row in the cone, and how it was identified.
 
     By ``source_id`` when one is known -- that is unambiguous.  Otherwise by
-    position at the *catalogue* epoch, which may be 2016.0 (Gaia) or 2000.0 (TIC:
+    position at the *catalogue* epoch, which may be 2017.5 or 2016.0 (Gaia) or 2000.0 (TIC:
     DS Tuc A moves 1.7 arcsec between them), and, among anything within an
     arcsecond, the brightest.
     """
-    ids = [int(g) for g in gaia_ids if g]
+    ids = {int(g) for g in gaia_ids if g}
     if ids:
+        # the id in hand is a DR2/DR3 one: a DR4 row matches on its own id or its DR3 id
         for row in (gaia or []):
-            if row.get("source_id") and int(row["source_id"]) in ids:
-                return row, f"matched on Gaia DR3 {row['source_id']}"
+            if ids & catalogs.row_ids(row):
+                return row, (f"matched on Gaia {(row.get('gaia_release') or 'dr3').upper()} "
+                             f"{row['source_id']}")
     if ra is None or dec is None or not gaia:
         return None, "not identified"
     near = []
     for row in gaia:
-        sep = min(float(catalogs.separation_arcsec(ra, dec, *catalogs.propagate(
-            float(row["ra"]), float(row["dec"]), row.get("pmra"), row.get("pmdec"),
-            to_epoch=ep))[0]) for ep in (catalogs.GAIA_EPOCH, 2000.0))
+        sep = min(float(catalogs.separation_arcsec(ra, dec, *catalogs.propagate_row(
+            row, to_epoch=ep))[0]) for ep in (catalogs.row_epoch(row), 2016.0, 2000.0))
         if sep < 1.5:
             near.append((sep, row))
     if not near:
@@ -422,6 +513,47 @@ def _find_target_row(gaia, *gaia_ids, ra=None, dec=None):
     row = min(near, key=lambda sr: sr[1].get("phot_g_mean_mag") or 99)[1]
     return row, (f"brightest of {len(near)} Gaia source(s) within 1.5 arcsec "
                  f"of the catalogue position")
+
+
+def _gaia_name(n) -> str:
+    return f"Gaia {(n.get('gaia_release') or catalogs.GAIA_RELEASE).upper()} {n.get('gaia_id') or n.get('gaia_dr3')}"
+
+
+def _gaia_binaries(viable, rows_by_id, target_row, period, r):
+    """Attach DR4's binarity findings to each viable neighbour (one batched lookup).
+
+    Returns (viable neighbours Gaia solved as binaries, neighbours bound to the
+    target).  A failed lookup leaves the findings built from the cone's own flag
+    columns and is recorded as a note.
+    """
+    if not viable or not any(n.get("gaia_id") in rows_by_id for n in viable):
+        for n in viable:
+            n["gaia_binarity"] = []
+        return [], []
+    rows = [rows_by_id[n["gaia_id"]] for n in viable if n.get("gaia_id") in rows_by_id]
+    is_dr4 = bool(target_row) and target_row.get("gaia_release") == "dr4"
+    entries = {}
+    if rows and rows[0].get("gaia_release") == "dr4":
+        try:
+            entries = catalogs.gaia_binarity(rows + ([target_row] if is_dr4 else []))
+        except Exception as exc:  # noqa: BLE001 - the cone's flags are still used
+            r.provenance.setdefault("notes", []).append(
+                f"Gaia DR4 binarity tables not read ({exc}); neighbour findings use the cone's flags only")
+    partners = set()
+    if is_dr4:
+        partners = {rp["companion_gaia_id"] for rp in
+                    (entries.get(int(target_row["source_id"])) or {}).get("resolved_pairs") or []}
+    out, bound = [], []
+    for n in viable:
+        row = rows_by_id.get(n.get("gaia_id"))
+        n["gaia_binarity"] = (catalogs.binarity_findings(row, entries.get(n["gaia_id"]), period)
+                              if row is not None and row.get("gaia_release") == "dr4" else [])
+        if n.get("gaia_id") in partners:
+            n["bound_to_target"] = True
+            bound.append(n)
+        if any(f["strength"] == "solved" for f in n["gaia_binarity"]):
+            out.append(n)
+    return out, bound
 
 
 def _dmag(tmag, tmag_target):
@@ -529,7 +661,7 @@ def _f(x):
 def main(argv=None) -> int:
     ap = add_arguments(cli.base_parser(
         TEST, "Which nearby star could reproduce this depth? Cone-searches "
-              "Gaia DR3 and the TIC and reports the eclipse each would need."))
+              "Gaia and the TIC and reports the eclipse each would need."))
     args = ap.parse_args(argv)
     ctx = cli.Context.from_args(args)
     r = ctx.result(TEST, VERSION)

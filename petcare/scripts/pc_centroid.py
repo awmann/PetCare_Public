@@ -322,7 +322,7 @@ def run(ctx: cli.Context) -> Result:
                                f"{comb['depth_snr']:.1f} sigma against null phases")
 
     name = (lambda h: "the target" if h["is_target"] else
-            f"{'TIC' if len(str(h['id'])) < 12 else 'Gaia DR3'} {h['id']} "
+            f"{'TIC' if len(str(h['id'])) < 12 else 'Gaia'} {h['id']} "
             f"({h['sep_arcsec']:.1f} arcsec, T = {h['tmag']:.1f})")
     where = (f"offset {off:.1f} +/- {sig:.1f} arcsec ({osig:.1f} sigma, {off_px:.2f} px) "
              f"over {comb.get('n_sectors_positioned')} sector(s)"
@@ -464,11 +464,11 @@ def _scene(ctx, ra, dec, t0, depth_ppm):
     """Every Gaia star near the target, with pc_neighbours' viability where it ran."""
     path = ctx.out / ctx.target.slug / (
         f"neighbours_c{ctx.candidate.index}.json" if ctx.candidate.index else "neighbours.json")
-    nm, src = None, "Gaia DR3 cone"
+    nm, src = None, f"{catalogs.GAIA_LABEL} cone"
     if path.exists():
         try:
             nm = json.loads(path.read_text()).get("metrics") or None
-            src = "Gaia DR3 cone, viability from pc_neighbours"
+            src = f"{catalogs.GAIA_LABEL} cone, viability from pc_neighbours"
         except (OSError, json.JSONDecodeError):
             nm = None
     pos = (nm or {}).get("target_position_at_epoch")
@@ -479,6 +479,8 @@ def _scene(ctx, ra, dec, t0, depth_ppm):
                                           neighbours=nm)
     except Exception:  # noqa: BLE001
         stars = None
+    if catalogs.GAIA_RELEASE == "dr4" and catalogs.fallback_notes():
+        src = src.replace(catalogs.GAIA_LABEL, "Gaia DR3 (DR4 did not answer)")
     return stars, src, ra, dec
 
 

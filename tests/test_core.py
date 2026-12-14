@@ -1129,3 +1129,50 @@ def test_stability_draw_changes_the_flux_by_one_part_in_1e12(tmp_path, monkeypat
     two = pcio.load_lightcurve(str(tmp_path / "*.npz"))
     rel = np.abs(one.f / base.f - 1.0)
     assert 0 < rel.max() < 1e-10 and np.array_equal(one.f, again.f) and not np.array_equal(one.f, two.f)
+
+
+# --------------------------------------------------------------------------
+# Gaia DR4
+
+
+def test_dr4_non_single_star_is_a_bit_mask():
+    from petcare.catalogs import nss_labels
+    assert nss_labels(0) == [] and nss_labels(None) == []
+    assert nss_labels(1) == ["astrometric binary"]
+    assert nss_labels(6) == ["spectroscopic binary", "eclipsing binary"]
+    assert nss_labels(8) == ["resolved astrometric binary"]
+
+
+def test_dr4_row_with_an_orbit_solution_gets_single_star_astrometry():
+    # gaia_source leaves parallax, proper motion and RUWE empty when the astrometry comes from an
+    # orbit solution; without the proper motion the star would not be propagated at all
+    from petcare.catalogs import _fill_dr4
+    row = {"source_id": 1, "ra": 10.0, "dec": 0.0, "pmra": None, "pmdec": None, "ruwe": None,
+           "parallax": None, "a_pmra": -23.3, "a_pmdec": 5.0, "a_ruwe": 3.8, "a_parallax": 7.1,
+           "a_parallax_error": 0.1, "a_astrometric_excess_noise": 0.4}
+    _fill_dr4([row])
+    assert row["pmra"] == -23.3 and row["ruwe"] == 3.8 and row["gaia_release"] == "dr4"
+    assert "a_pmra" not in row and "ruwe" in row["astrometry_filled_from_all_source"]
+    ok = {"source_id": 2, "pmra": 1.0, "a_pmra": 9.0, "ruwe": 1.0, "a_ruwe": 2.0}
+    _fill_dr4([ok])
+    assert ok["pmra"] == 1.0 and ok["ruwe"] == 1.0 and "astrometry_filled_from_all_source" not in ok
+
+
+def test_gaia_rows_are_propagated_from_their_own_epoch():
+    from petcare.catalogs import propagate_row, row_epoch, row_ids
+    dr3 = {"ra": 10.0, "dec": 0.0, "pmra": 3600.0, "pmdec": 0.0}                 # 1 mdeg per year
+    dr4 = dict(dr3, ref_epoch=2017.5, gaia_release="dr4", source_id=5, dr3_source_id=4)
+    assert row_epoch(dr3) == 2016.0 and row_epoch(dr4) == 2017.5
+    assert abs(propagate_row(dr3, to_epoch=2026.0)[0] - 10.010) < 1e-9
+    assert abs(propagate_row(dr4, to_epoch=2026.0)[0] - 10.0085) < 1e-9
+    assert row_ids(dr4) == {4, 5} and row_ids(dr3) == set()
+
+
+def test_target_is_found_in_a_dr4_cone_by_its_dr3_id():
+    from petcare.scripts.pc_neighbours import _find_target_row
+    cone = [{"source_id": 900, "dr3_source_id": 100, "ra": 1.0, "dec": 1.0, "gaia_release": "dr4"},
+            {"source_id": 901, "dr3_source_id": None, "ra": 1.001, "dec": 1.0, "gaia_release": "dr4"}]
+    row, how = _find_target_row(cone, None, 100)
+    assert row["source_id"] == 900 and "DR4" in how
+    row, _ = _find_target_row(cone, 901, None)                                   # id unchanged since DR3
+    assert row["source_id"] == 901

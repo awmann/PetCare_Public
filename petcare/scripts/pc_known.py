@@ -42,7 +42,7 @@ from .. import catalogs, ephem
 from ..result import utc_now
 
 TEST = "known"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 #: Gaia variability classes that mean "this is an eclipsing binary".
 EB_CLASSES = {"ECL", "ECLIPSING", "EB"}
@@ -125,8 +125,11 @@ def run(args) -> dict:
     if gaia_ids:
         try:
             vari = catalogs.gaia_variability(gaia_ids.values())
-            consulted.append("Gaia DR3 vari_classifier_result and "
-                             "vari_eclipsing_binary")
+            consulted.append(
+                "Gaia DR3 vari_classifier_result and vari_eclipsing_binary"
+                if catalogs.GAIA_RELEASE == "dr3" else
+                "Gaia DR4 all_source_flags, vari_classifier_result, vari_eclipsing_binary, "
+                "nss_two_body_orbit and vari_planetary_transit")
         except Exception as exc:  # noqa: BLE001
             failed.append(f"Gaia variability: {exc}")
     else:
@@ -206,13 +209,25 @@ def run(args) -> dict:
             if is_eb:
                 counts["gaia_eb"] += 1
                 note_bits.append(
-                    "Gaia DR3 eclipsing binary"
+                    f"{catalogs.GAIA_LABEL} eclipsing binary"
                     + (f" at P = {v['eb_period_days']:.5f} d"
                        if v.get("eb_period_days") else ""))
             elif cls:
                 note_bits.append(f"Gaia variability class {cls}"
                                  + (f" (score {v['class_score']:.2f})"
                                     if v.get("class_score") else ""))
+            # DR4 only: Gaia's binary flag, its orbit solutions and its own transit candidates
+            if v.get("non_single_star"):
+                note_bits.append("Gaia non-single star: " + ", ".join(v["non_single_star"]))
+            for o in v.get("nss_orbits") or []:
+                note_bits.append(f"Gaia orbit solution {o['solution_type']}"
+                                 + (f" at P = {float(o['period_days']):.5f} d"
+                                    if o.get("period_days") else ""))
+            if v.get("planetary_transit"):
+                pt = v["planetary_transit"]
+                note_bits.append("Gaia planetary-transit candidate"
+                                 + (f" at P = {float(pt['period_days']):.5f} d"
+                                    if pt.get("period_days") else ""))
 
         if not note_bits:
             counts["nothing"] += 1

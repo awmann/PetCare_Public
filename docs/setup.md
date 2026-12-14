@@ -79,6 +79,7 @@ All are optional; each has a command-line equivalent or a default.
 | `PETCARE_LC_ROOTS` | colon-separated light-curve directories | none |
 | `PETCARE_STELLAR_CATALOG` | parquet or CSV of stellar parameters | TIC, via MAST |
 | `PETCARE_CACHE` | cache of queries and cutouts | `$XDG_CACHE_HOME/petcare`, or `~/.cache/petcare` |
+| `PETCARE_GAIA_RELEASE` | Gaia release every test reads: `dr4`, or `dr3` to reproduce results made before the switch. With `dr4`, a test falls back to DR3 when DR4 does not answer or has no source, and says so in its notes | `dr4` |
 | `PETCARE_SONORA` | Sonora Diamondback evolution tables | `<cache>/models/diamondback` |
 | `PETCARE_TARS` | parquet of `TICID`, `adopted_period` | not used |
 | `PETCARE_ONESIDED_MASK` | `0` disables restoring transit bottoms clipped by tessquicklook's quality mask | on |

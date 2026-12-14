@@ -110,7 +110,11 @@ class SectorResult:
 
 
 def stars_from_gaia(ra, dec, epoch_jyear, depth_ppm=None, radius=150.0, neighbours=None):
-    """Scene stars from a Gaia DR3 cone, propagated to ``epoch_jyear``.
+    """Scene stars from a Gaia cone (DR4 by default), propagated to ``epoch_jyear``.
+
+    Star ids are the cone's source ids, so DR4 ids since the DR4 switch;
+    pc_neighbours' rows are matched on ``gaia_id`` (``gaia_dr3`` in records
+    written before it).
 
     The scene must be complete: pc_neighbours keeps only the neighbours it
     judges relevant, and a G = 11.7 star 3.6 px from one target that it
@@ -128,23 +132,23 @@ def stars_from_gaia(ra, dec, epoch_jyear, depth_ppm=None, radius=150.0, neighbou
     nb = {}
     tgt_id = None
     if neighbours:
-        tgt_id = str(neighbours.get("target_gaia_dr3") or "") or None
+        tgt_id = str(neighbours.get("target_gaia_id") or neighbours.get("target_gaia_dr3") or "") or None
         for n in neighbours.get("neighbours") or []:
-            if n.get("gaia_dr3") is not None:
-                nb[str(n["gaia_dr3"])] = n
+            for key in ("gaia_dr3", "gaia_id"):          # gaia_id last: it is the cone's own id
+                if n.get(key) is not None:
+                    nb[str(n[key])] = n
     pts = []
     for r in rows:
         g = r.get("phot_g_mean_mag")
         if g is None or not np.isfinite(g):
             continue
-        r_ra, r_dec = catalogs.propagate(r["ra"], r["dec"], r.get("pmra"), r.get("pmdec"),
-                                         to_epoch=epoch_jyear)
+        r_ra, r_dec = catalogs.propagate_row(r, to_epoch=epoch_jyear)
         sep, dra, ddec = catalogs.separation_arcsec(ra, dec, r_ra, r_dec)
         # the input position may be a catalogue position at another epoch
         # (TIC positions are J2000; a nearby young star moves 4 arcsec since then)
         sep_any = min(float(sep), *(float(catalogs.separation_arcsec(
-            ra, dec, *catalogs.propagate(r["ra"], r["dec"], r.get("pmra"), r.get("pmdec"),
-                                         to_epoch=ep))[0]) for ep in (2000.0, 2016.0)))
+            ra, dec, *catalogs.propagate_row(r, to_epoch=ep))[0])
+            for ep in (2000.0, 2016.0, catalogs.row_epoch(r))))
         sid = str(r.get("source_id"))
         tm = nb[sid]["tmag"] if sid in nb and nb[sid].get("tmag") is not None else \
             catalogs.gaia_g_to_tmag(g, r.get("bp_rp"))

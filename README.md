@@ -147,8 +147,8 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 | tool | question |
 |---|---|
 | `pc-stellar` | what are this star's parameters, and how well known are they? |
-| `pc-neighbours` | which nearby star could reproduce this depth if it were eclipsing? |
-| `pc-astrometry` | does Gaia astrometry indicate an unresolved companion? |
+| `pc-neighbours` | which nearby star could reproduce this depth if it were eclipsing? Neighbor list from Gaia DR4; a viable neighbor that Gaia solved as a binary is named, with Gaia's period compared to the candidate's (flag only). |
+| `pc-astrometry` | does Gaia astrometry indicate an unresolved companion? Context only. Reads Gaia DR4 (RUWE, the DR4 binary solutions and flags) and, for stars brighter than G ~ 13, searches the DR4 residual image for companions inside 1.5 arcsec and draws it (`residual_image.png`). The plot lists each of Gaia's binary tables with yes/no and the period or separation. |
 
 ### Tier 1 — light curve only
 
@@ -404,7 +404,7 @@ plot has four panels, stamped with the verdict:
 - *Difference image.* Per sector, each pixel gets its own quadratic baseline
   in every transit window. The baseline minus the in-transit mean is a depth
   image, and the epochs are combined with inverse-variance weights.
-- *Scene.* The scene is every Gaia DR3 star in the cutout, propagated to the
+- *Scene.* The scene is every Gaia star (DR4, DR3 as the fallback) in the cutout, propagated to the
   sector's epoch. It is drawn with the SPOC PRF (from MAST, interpolated to
   the detector position, with a fitted Gaussian blur) and registered to the
   out-of-transit image. That fit has a global shift, free fluxes for bright
