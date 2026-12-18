@@ -10,7 +10,8 @@ So before either test refutes, it is re-run on copies of the candidate's own
 signal -- same depth, period and duration -- injected at other phases of the
 real light curve.  Each copy is tested at its own ephemeris with the real
 signal masked as a known sibling, exactly as a candidate would be.  The FAIL
-stands only if more than POWER_FAIL_MIN of the copies pass (status != FAIL);
+stands only if more than POWER_FAIL_MIN of the copies that gave a verdict pass
+(PASS or FLAG; INCONCLUSIVE and ERROR copies are not counted);
 otherwise the result is a FLAG that records the power.
 
 Adopted after a replay of production runs, in which 59% of sole pc_interp
@@ -35,6 +36,8 @@ PHASES = np.linspace(0.12, 0.88, N_COPIES + 4)
 MAX_SIBLING_OVERLAP = 0.2
 #: The FAIL stands only when more than this fraction of the copies pass.
 POWER_FAIL_MIN = 0.5
+#: Power is measured only when at least this many copies returned PASS, FLAG or FAIL.
+MIN_COPIES_RAN = 4
 #: Ingress/egress of the injected trapezoid, hours (or T14/4 if shorter).
 INGRESS_H = 0.3
 
@@ -44,7 +47,8 @@ def injection_power(ctx, run) -> dict | None:
 
     Returns ``{"power", "n_copies", "depth_ppm", "statuses"}``, or None when
     power cannot be measured (no positive depth, no light curve, no copy
-    survived), in which case the caller's FAIL stands.  Never recurses: the
+    survived), in which case the caller's FAIL stands.  ``power`` is None when
+    fewer than MIN_COPIES_RAN copies gave a verdict; the FAIL stands then too.  Never recurses: the
     copies' own FAILs are not gated.
     """
     if getattr(ctx, "_power_trial", False):
@@ -88,9 +92,13 @@ def injection_power(ctx, run) -> dict | None:
             continue
     if not statuses:
         return None
-    return {"power": sum(s != "FAIL" for s in statuses) / len(statuses),
-            "n_copies": len(statuses), "depth_ppm": float(depth), "statuses": statuses,
-            "fail_min": POWER_FAIL_MIN}
+    # Only copies on which the test gave a verdict measure its power.  An INCONCLUSIVE or
+    # ERROR copy (it landed in a gap) is not a pass: counting it as one made power 1.0 when
+    # no copy could be tested.
+    ran = [s for s in statuses if s in ("PASS", "FLAG", "FAIL")]
+    power = sum(s != "FAIL" for s in ran) / len(ran) if len(ran) >= MIN_COPIES_RAN else None
+    return {"power": power, "n_copies": len(ran), "n_injected": len(statuses),
+            "depth_ppm": float(depth), "statuses": statuses, "fail_min": POWER_FAIL_MIN}
 
 
 def gate(r, ctx, run, why: str) -> None:
@@ -98,10 +106,12 @@ def gate(r, ctx, run, why: str) -> None:
     p = injection_power(ctx, run)
     if p is not None:
         r.metrics["injection_power"] = p
-    if p is None or p["power"] > POWER_FAIL_MIN:
+    if p is None or p["power"] is None or p["power"] > POWER_FAIL_MIN:
         extra = (f" Copies of this signal injected at {p['n_copies']} other phases pass "
                  f"{p['power']:.0%} of the time, so the test can see a transit this deep here."
-                 if p else "")
+                 if p and p["power"] is not None else
+                 f" Its power here is not measured: only {p['n_copies']} of {p['n_injected']} "
+                 f"injected copies could be tested." if p else "")
         r.fail(why + extra)
     else:
         r.flag(why + f" But copies of this signal injected at {p['n_copies']} other phases "

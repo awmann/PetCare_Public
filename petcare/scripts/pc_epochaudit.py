@@ -54,7 +54,7 @@ from ..verdict import EPOCH_AUDIT_OVERRULES
 from . import pc_shapetime as pst
 
 TEST = "epoch_audit"
-VERSION = "0.1.1"       # 0.1.1: an epoch whose joint fit sits on a bound gets a typical error, not ~0
+VERSION = "0.1.2"       # 0.1.2: coverage and exposure from the local cadence, so 30-minute epochs count; 0.1.1: an epoch whose joint fit sits on a bound gets a typical error, not ~0
 
 #: An epoch counts when this fraction of its in-transit bins has data, in both halves.
 MIN_COVERAGE = 0.8
@@ -174,7 +174,13 @@ def run(ctx: cli.Context) -> Result:
     white = p.white_ppm / 1e6 if np.isfinite(p.white_ppm) else float(np.nanstd(p.f_detrended))
     ep = ephem.epoch_number(p.t, P, T0)
     dt = p.t - ephem.transit_time(ep, P, T0)
-    exp = np.full(p.t.size, bin_s / 86400)
+    # Per-point exposure from the data's own cadence: prepare() leaves cadences coarser than
+    # bin_s unbinned, so 30-minute sectors have 1800 s points, not bin_s ones (0.1.2).
+    order = np.argsort(lc.t)
+    i = np.clip(np.searchsorted(lc.t[order], p.t), 0, lc.t.size - 1)
+    pcad = np.asarray(lc.cadence_s, float)[order][i]
+    pcad = np.where(np.isfinite(pcad) & (pcad > 0), pcad, lc.median_cadence_s)
+    exp = np.maximum(pcad, bin_s) / 86400
     y_masked = p.f_detrended - 1.0            # masked-GP detrend, for comparison
     f_raw = p.f / np.nanmedian(p.f) - 1.0     # what the joint fit sees
 
@@ -189,10 +195,13 @@ def run(ctx: cli.Context) -> Result:
     Q = float(np.clip(gx[2], 0.05, 1.0))
 
     # usable epochs: both halves of the transit covered
-    n_exp = max(T14 / 2 / (bin_s / 86400), 1)
     usable = []
     for E in np.unique(ep[np.abs(dt) < T14 / 2]):
         m = (ep == E) & np.isfinite(f_raw)
+        # points expected per half-transit at this epoch's own sampling (was bin_s for every
+        # epoch, which dropped all 30-minute epochs: 3 points found against 9 expected)
+        near = m & (np.abs(dt) < T14 / 2)
+        n_exp = max(T14 / 2 / float(np.median(exp[near])), 1) if near.any() else 1
         first = (m & (dt > -T14 / 2) & (dt <= 0)).sum() / n_exp
         second = (m & (dt > 0) & (dt < T14 / 2)).sum() / n_exp
         if min(first, second) >= MIN_COVERAGE:

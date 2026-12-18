@@ -45,7 +45,7 @@ from ..plotting import C_ALT, C_BAD, C_BINNED, C_MODEL, annotate_status, figure,
 from ..result import Result
 
 TEST = "interp"
-VERSION = "0.3.1"       # 0.3.1: fake-window comb independent of 1e-6 changes in the fitted duration; 0.3.0: per-sector null scatter (MAD), inverse-variance weighted epochs
+VERSION = "0.3.2"       # 0.3.2: injection power over copies that gave a verdict only; 0.3.1: fake-window comb independent of 1e-6 changes in the fitted duration; 0.3.0: per-sector null scatter (MAD), inverse-variance weighted epochs
 
 #: Mask half-width in transit durations -- must match what prep.prepare masks
 #: (in_transit width=2.5 is a full width of 2.5 T14, so 1.25 T14 either side).
