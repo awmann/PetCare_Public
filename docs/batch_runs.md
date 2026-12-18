@@ -20,7 +20,7 @@ a copy kept in the checkout under one of those names will not be committed by ac
 ## Getting it right at scale
 
 **Run cheap tiers first.** Tiers 0 and 1 use only the light curve and catalogues. Run
-tier 2 (pixels, cutouts, archives) on what survives; it downloads per star.
+tier 2 (pixels and cutouts) and tier 3 (follow-up archives) on what survives; it downloads per star.
 
 **Skip the plots.** Every test writes a PNG, and on a large run those dominate the disk.
 Pass `--no-plot` for a bulk run, then re-run the candidates you want to read. The

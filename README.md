@@ -40,6 +40,7 @@ git clone https://github.com/awmann/PetCare_Public.git
 cd PetCare_Public
 pip install -e ".[all]"
 pc-doctor
+pc-companion --fetch-models   # optional: the Sonora grid; without it pc-companion is INCONCLUSIVE
 ```
 
 Python 3.10+. [`docs/setup.md`](docs/setup.md) covers getting light curves
@@ -55,6 +56,15 @@ archive are all queried anonymously.
 ---
 
 ## Quick start
+
+PetCare reads light curves you already have; it does not download them. The
+commands below use the DS Tuc A light curves that ship in `examples/`, so
+point PetCare at them first (or pass `--lc-root` on each command). For your
+own stars see [`docs/setup.md`](docs/setup.md).
+
+```bash
+export PETCARE_LC_ROOTS=$PWD/examples/ds_tuc/data
+```
 
 **One test, one candidate.** Every test takes the same target and candidate
 vocabulary, and each runs standalone:
@@ -192,7 +202,7 @@ Tiered by cost. Tiers 0 and 1 are cheap enough to run on everything.
 | tool | question |
 |---|---|
 | `pc-dedup` | is the same signal appearing on several nearby stars? |
-| `pc-known` | is this already a catalogued TOI, TCE, eclipsing binary or variable? |
+| `pc-known` | is this already a catalogued TOI, eclipsing binary or variable? |
 
 `pc-dedup` matters more than its size suggests: one bright eclipsing binary
 contaminates every star within a few arcminutes and produces an apparently
@@ -468,7 +478,7 @@ Every test writes `out/<target>/<test>.json`:
 {
   "test": "odd_even",
   "version": "0.1.0",
-  "target": {"tic": 410214986, "gaia_dr3": "6387058411482257536", "name": "DS Tuc A"},
+  "target": {"tic": 410214986, "gaia_dr3": 6387058411482257536, "name": "DS Tuc A"},
   "candidate": {"period": 8.138268, "t0_btjd": 1332.30991, "duration_h": 3.4,
                 "depth_ppm": 2936, "index": 0},
   "status": "PASS",
@@ -477,7 +487,7 @@ Every test writes `out/<target>/<test>.json`:
               "difference_sigma": 0.6},
   "noise": {"white_ppm": 1496, "estimator": "1.4826*MAD(diff)/sqrt(2)"},
   "self_check": {"passed": true, "detail": "5 odd and 4 even transits covered"},
-  "plots": ["out/DS_Tuc_A/odd_even.png"],
+  "plots": ["out/TIC410214986/odd_even.png"],
   "provenance": {"lightcurve": "...", "n_points": 18342,
                  "run_utc": "2026-09-21T18:03:11Z", "git_sha": "abc1234"}
 }

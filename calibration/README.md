@@ -63,8 +63,8 @@ threshold as a placeholder however it is set.
 
 **The sample is selected.** Every planet here was found by somebody's pipeline, so it is
 easier to see than the planets nobody has found. A planet a search missed can fail a test
-that every planet here passes. `interp` and `uniqueness` therefore check, before failing a
-candidate, whether they could have seen a transit of its depth on that star (see the
+that every planet here passes. `interp` therefore checks, before failing a
+candidate, whether it could have seen a transit of its depth on that star (see the
 HIP 67522 example).
 
 **Archive ephemerides drift.** The archive's composite table can combine a period and an

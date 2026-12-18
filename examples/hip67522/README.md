@@ -28,8 +28,8 @@ the harmonic at 0.708 d, and taking the median across sectors stops it deciding 
 The INCONCLUSIVE on both is `epoch_audit`, which runs only to overrule a FAIL from
 `depths`, `odd_even` or `shapetime`; none failed. Planet c's second is `centroid`: the
 transit is detected at 4.0 sigma in the pixels, under the 5 sigma needed to place it.
-(`companion` also reports INCONCLUSIVE until the Sonora grid is downloaded; `pc-doctor`
-says how.)
+(`companion` also reports INCONCLUSIVE until the Sonora grid is downloaded, which moves one
+PASS to INCONCLUSIVE in the counts above; `pc-companion --fetch-models` downloads it.)
 
 **Planet c shows what a test does when it cannot see a planet.** On its own statistics,
 `interp` objects to c: only 6 epochs, and on a star this active the same detrending at

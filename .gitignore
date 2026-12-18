@@ -38,6 +38,7 @@ out_*/
 outputs/
 results/
 run_*/
+runs/
 *.log
 
 # per-candidate products, wherever they land

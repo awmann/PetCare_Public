@@ -1,7 +1,7 @@
 """Checks that need the rest of the candidate list, not just one candidate.
 
 A per-candidate test cannot know what else was found on the star.  These are plain
-functions for the local driver, which does know, to call with that information.
+functions for a survey driver, which does know, to call with that information.
 """
 
 from __future__ import annotations

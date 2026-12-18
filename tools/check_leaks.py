@@ -28,9 +28,11 @@ SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", "build", "di
 SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".pdf", ".fits", ".npz", ".gz", ".zip"}
 #: This tool and its list have to spell out what they look for.
 SKIP_FILES = {"tools/check_leaks.py", "tools/leak_allowlist.txt"}
+SKIP_NAMES = {".DS_Store"}
 
 TARGET_PATTERNS = {
-    "TIC": re.compile(r"\bTIC[ _-]?(\d{5,10})\b"),
+    # any case, zero-padded or not: "TIC 123456", "tic0000123456" (file names), "tic=123456"
+    "TIC": re.compile(r"""(?<![A-Za-z-])TIC(?:[ _-]?ID)?[ _=:"'-]{0,3}(\d{5,16})(?!\d)""", re.I),
     "tic flag": re.compile(r"--tic[ =](\d{5,10})\b"),
     "TOI": re.compile(r"\b(?:C?TOI)[ _-]?(\d{3,5})\b"),
     "PATHOS": re.compile(r"\bPATHOS-(\d+)\b"),
@@ -43,7 +45,8 @@ TERMS = {
     "private project": re.compile(r"\bTIDYE\b|\bVela\b|\bFRANK\b"),
     "initials": re.compile(r"\bAWM\b|\bMGB\b"),
 }
-BARE_NUMBER = re.compile(r"(?<![\d.])\d{6,10}(?![\d.])")
+#: Up to 19 digits, so that Gaia source IDs on the denylist are caught as well as TIC IDs.
+BARE_NUMBER = re.compile(r"(?<![\d.])\d{6,19}(?![\d.])")
 
 
 def tracked_files(root: Path) -> list[Path]:
@@ -56,6 +59,8 @@ def tracked_files(root: Path) -> list[Path]:
         if any(part.endswith(".egg-info") for part in rel.parts):
             continue
         if p.suffix.lower() in SKIP_SUFFIXES or rel.as_posix() in SKIP_FILES:
+            continue
+        if p.name in SKIP_NAMES:
             continue
         out.append(p)
     return out
@@ -74,14 +79,16 @@ def scan_text(text: str, allow: set[str], deny: set[str]) -> list[tuple[int, str
         for kind, pat in TARGET_PATTERNS.items():
             for m in pat.finditer(line):
                 ident = {"tic flag": "TIC", "TIC": "TIC"}.get(kind, kind)
-                if f"{ident} {m.group(1)}" not in allow:
+                num = m.group(1).lstrip("0")
+                if len(num) >= 5 and f"{ident} {num}" not in allow:
                     hits.append((n, kind, m.group(0)))
         for kind, pat in TERMS.items():
             for m in pat.finditer(line):
                 hits.append((n, kind, m.group(0)))
         if deny:
             for m in BARE_NUMBER.finditer(line):
-                if m.group(0) in deny and m.group(0) not in allowed_numbers:
+                num = m.group(0).lstrip("0")
+                if num in deny and num not in allowed_numbers:
                     hits.append((n, "denylisted number", m.group(0)))
     return hits
 
@@ -105,14 +112,25 @@ def main(argv=None) -> int:
             return 2
 
     total = 0
+    # File and directory names are scanned too, including those of the data files whose
+    # contents are skipped: a light-curve file is named after its star.
+    for p in sorted(args.root.rglob("*")):
+        rel = p.relative_to(args.root)
+        if set(rel.parts) & SKIP_DIRS or any(x.endswith(".egg-info") for x in rel.parts):
+            continue
+        if p.is_file() and rel.as_posix() not in SKIP_FILES:
+            for _, kind, match in scan_text(rel.name, allow, deny):
+                total += 1
+                print(f"{rel}: file name: {kind}: {match}")
     for path in tracked_files(args.root):
+        rel = path.relative_to(args.root)
         try:
             text = path.read_text()
         except UnicodeDecodeError:
+            print(f"{rel}: not scanned (not text)")
             continue
         hits = scan_text(text, allow, deny)
         total += len(hits)
-        rel = path.relative_to(args.root)
         if hits and args.summary:
             print(f"{len(hits):4d}  {rel}")
         elif hits:

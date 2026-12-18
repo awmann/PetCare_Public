@@ -82,6 +82,7 @@ All are optional; each has a command-line equivalent or a default.
 | `PETCARE_GAIA_RELEASE` | Gaia release every test reads: `dr4`, or `dr3` to reproduce results made before the switch. With `dr4`, a test falls back to DR3 when DR4 does not answer or has no source, and says so in its notes | `dr4` |
 | `PETCARE_SONORA` | Sonora Diamondback evolution tables | `<cache>/models/diamondback` |
 | `PETCARE_TARS` | parquet of `TICID`, `adopted_period` | not used |
+| `PETCARE_STABILITY_DRAW` | `n` ≥ 1 multiplies every flux by (1 + 10⁻¹² g), g seeded by the TIC and `n`, to test whether a verdict survives round-off (README, *Reproducibility and stability draws*) | off |
 | `PETCARE_ONESIDED_MASK` | `0` disables restoring transit bottoms clipped by tessquicklook's quality mask | on |
 
 The cache can grow large: expect roughly 100-400 MB of cutouts per star for tier 2.

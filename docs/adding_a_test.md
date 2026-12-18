@@ -1,6 +1,6 @@
 # Adding a test
 
-A test is one file in `petcare/scripts/`, and it has to satisfy the eight
+A test is one file in `petcare/scripts/`, and it has to satisfy the ten
 design rules in the README.  The shape:
 
 ```python
@@ -29,7 +29,7 @@ def add_arguments(ap):
 def run(ctx: cli.Context) -> Result:
     r = ctx.result(TEST, VERSION)
 
-    # 1. refuse politely when the inputs are not there (rule 8)
+    # 1. refuse politely when the inputs are not there
     if not cli.require(r, ctx.candidate.period, "no candidate period"):
         return r
 
@@ -37,16 +37,16 @@ def run(ctx: cli.Context) -> Result:
     lc = ctx.lc
     ctx.attach_lc_provenance(r, lc)      # which light curve, and its dilution
 
-    # 3. record the noise beside any statistic built on it (rule 5)
+    # 3. record the noise beside any statistic built on it
     r.set_noise(white_ppm, "how it was estimated")
 
-    # 4. a self-check that can say "I cannot tell" (rule 3)
+    # 4. a self-check that can say "I cannot tell"
     r.set_self_check(ok, "what was checked, and what it found")
 
     # 5. one of PASS / FLAG / FAIL / INCONCLUSIVE, with a readable reason
     r.passed("...") / r.flag("...") / r.fail("...") / r.inconclusive("...")
 
-    # 6. a figure (rule 6)
+    # 6. a figure
     if ctx.make_plots:
         r.add_plot(save(fig, ctx.plot_path(TEST)))
     return r
@@ -92,9 +92,10 @@ measured the same quantity two ways and the two disagreed.
 
 ## Rules that are easy to break
 
-- **`FLAG` is not `FAIL`.**  Very few tests earn the right to refute a
-  candidate alone.  At the time of writing only `pc_depths` (the jackknife,
-  measured at zero cost across 38 known planets) and `pc_centroid` do.
+- **`FLAG` is not `FAIL`.**  A test earns the right to refute a candidate
+  alone only once its FAIL threshold is calibrated: scored against the same
+  star's off-transit phases, or measured at zero cost on the known planets
+  (design rules 6, 8 and 9).  Until then it flags.
 - **Never match a known signal on period.**  It fails at harmonics, and that
   failure cost 23% of the known planets in the search that preceded this.
 - **Print the noise level beside any statistic built on one.**

@@ -39,6 +39,8 @@ Neither planet is refuted by any test; both come out `SURVIVING` in `summary.csv
 Each planet's row in `candidates.csv` masks the other, because the table lists both.
 The INCONCLUSIVE on each is `epoch_audit`, which runs only to overrule a FAIL from
 `depths`, `odd_even` or `shapetime`; none failed.
+(`companion` also reports INCONCLUSIVE until the Sonora grid is downloaded, so a fresh install
+shows one more INCONCLUSIVE than the counts above; `pc-companion --fetch-models` downloads it.)
 
 (The count includes `eb_host`, a PASS here: it checks that no other signal on the star is an
 eclipsing binary by its secondary eclipse, and exists only when a star has several candidates in the run.)
