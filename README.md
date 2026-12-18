@@ -447,7 +447,11 @@ fits, and statistics that land on a threshold. To expose them, setting
 `PETCARE_STABILITY_DRAW=n` (n ≥ 1) makes the light-curve loader multiply every
 flux by (1 + 10⁻¹² g), with g seeded by the TIC and n; the record notes the
 draw. A survey can run draws 1 and 2 beside the ordinary run and take the
-majority verdict of each test, flagging candidates whose draws disagree. Our
+majority verdict of each test, flagging candidates whose draws disagree. Count
+only the runs in which the test returned PASS, FLAG or FAIL: a run that finds
+no transits (for example, because they fall inside another candidate's mask)
+returns INCONCLUSIVE, and counting that as "not FAIL" lets empty runs out-vote
+a real FAIL. If the runs that count are tied, keep the ordinary run's status. Our
 survey does this for candidates that survive, or are refuted only by
 the tests that changed between draws (`pc-jointgp`, `pc-interp`,
 `pc-shapetime`, `pc-depths`, `pc-duration`, `pc-secondary`, `pc-flares`,
